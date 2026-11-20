@@ -10,6 +10,7 @@ import {
   normalizeDateString 
 } from '../../services/orderService';
 import { whatsappNotificationService } from '../../services/whatsappNotificationService';
+import { generateInvoicePDFBlob } from '../../services/pdfInvoiceGenerator';
 import { auditService } from '../../services/auditService';
 import { useToast } from '../../context/ToastContext';
 import { SEOHead } from '../../components/seo/SEOHead';
@@ -1278,10 +1279,28 @@ export const BillingMachinePage = () => {
       }
 
       if (billForm.autoSendWhatsApp) {
-        setTimeout(() => {
-          const msg = whatsappNotificationService.buildInvoiceWhatsAppMessage(created);
-          whatsappNotificationService.openWhatsAppManual(cleanPhone, msg);
-        }, 500);
+        // Automatically upload PDF to Meta and dispatch approved Utility template in the background
+        try {
+          const pdfBlob = generateInvoicePDFBlob(created);
+          whatsappNotificationService.sendCustomerWhatsAppInvoicePdf({
+            order: created,
+            pdfBlob,
+            phone: cleanPhone,
+            customerName: created.customerName,
+            terminalId: resolvedTerminalId
+          }).then(res => {
+            if (res.success) {
+              info('WhatsApp Delivered', `Official invoice PDF delivered to customer (+${cleanPhone}) via WhatsApp.`);
+            } else {
+              console.warn('WhatsApp automatic delivery warning:', res.error);
+              error('WhatsApp Delivery Notice', `Could not automatically deliver WhatsApp PDF (+${cleanPhone}): ${res.error}. You can retry anytime from the receipt.`);
+            }
+          }).catch(err => {
+            console.warn('WhatsApp automatic dispatch exception:', err);
+          });
+        } catch (pdfErr) {
+          console.warn('PDF generation for WhatsApp failed:', pdfErr);
+        }
       }
 
       // Reset bill form for next customer (retaining active counter number)

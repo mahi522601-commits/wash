@@ -2,6 +2,7 @@ import React, { useState, useEffect } from 'react';
 import { createPortal } from 'react-dom';
 import { receiptService } from '../../services/receiptService';
 import { whatsappNotificationService } from '../../services/whatsappNotificationService';
+import { generateInvoicePDFBlob } from '../../services/pdfInvoiceGenerator';
 import { PrintReceipt } from './PrintReceipt';
 import { Button } from '../ui/Button';
 import { Badge } from '../ui/Badge';
@@ -18,7 +19,8 @@ import {
   Smartphone, 
   Maximize2,
   MessageSquare,
-  Send
+  Send,
+  Loader2
 } from 'lucide-react';
 
 export const ReceiptModal = ({
@@ -32,6 +34,8 @@ export const ReceiptModal = ({
   const [previewMode, setPreviewMode] = useState('A4'); // 'A4' | 'MOBILE'
   const [whatsappPhone, setWhatsappPhone] = useState('');
   const [isCopied, setIsCopied] = useState(false);
+  const [isSendingWhatsApp, setIsSendingWhatsApp] = useState(false);
+  const [whatsAppDeliveryStatus, setWhatsAppDeliveryStatus] = useState(null);
 
   useEffect(() => {
     if (isOpen) {
@@ -65,14 +69,34 @@ export const ReceiptModal = ({
     }, 50);
   };
 
-  const handleSendWhatsAppInvoice = () => {
+  const handleSendWhatsAppInvoice = async () => {
     const phone = whatsappPhone || order.whatsapp || order.phone || order.customer?.phone;
     if (!phone) {
       alert('Please enter a valid mobile number to send via WhatsApp.');
       return;
     }
-    const msg = whatsappNotificationService.buildInvoiceWhatsAppMessage(order, receiptData);
-    whatsappNotificationService.openWhatsAppManual(phone, msg);
+    setIsSendingWhatsApp(true);
+    setWhatsAppDeliveryStatus(null);
+    try {
+      const pdfBlob = generateInvoicePDFBlob(order);
+      const res = await whatsappNotificationService.sendCustomerWhatsAppInvoicePdf({
+        order,
+        pdfBlob,
+        phone,
+        customerName: order.customerName || order.customer?.name
+      });
+      if (res.success) {
+        setWhatsAppDeliveryStatus('SENT');
+      } else {
+        setWhatsAppDeliveryStatus('FAILED');
+        alert(`WhatsApp Delivery Notice: ${res.error || 'Failed to dispatch'}\n\nYou can click Retry to attempt sending again.`);
+      }
+    } catch (err) {
+      setWhatsAppDeliveryStatus('FAILED');
+      alert(`WhatsApp Delivery Error: ${err.message}`);
+    } finally {
+      setIsSendingWhatsApp(false);
+    }
   };
 
   const handleCopyInvoice = async () => {
@@ -154,11 +178,37 @@ export const ReceiptModal = ({
               <button
                 type="button"
                 onClick={handleSendWhatsAppInvoice}
-                className="px-3 py-1.5 rounded-lg bg-[#25D366] hover:bg-[#1EBE5D] text-white font-bold text-xs flex items-center gap-1.5 shadow-xs transition-transform active:scale-95 cursor-pointer"
-                title="Send invoice details directly to customer WhatsApp"
+                disabled={isSendingWhatsApp}
+                className={`px-3 py-1.5 rounded-lg text-white font-bold text-xs flex items-center gap-1.5 shadow-xs transition-transform active:scale-95 cursor-pointer disabled:opacity-75 disabled:cursor-not-allowed ${
+                  whatsAppDeliveryStatus === 'SENT'
+                    ? 'bg-emerald-600 hover:bg-emerald-700'
+                    : whatsAppDeliveryStatus === 'FAILED'
+                    ? 'bg-rose-600 hover:bg-rose-700'
+                    : 'bg-[#25D366] hover:bg-[#1EBE5D]'
+                }`}
+                title="Automatically upload and send invoice PDF via official Meta WhatsApp"
               >
-                <MessageSquare className="w-3.5 h-3.5" />
-                <span>WhatsApp</span>
+                {isSendingWhatsApp ? (
+                  <>
+                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                    <span>Sending PDF...</span>
+                  </>
+                ) : whatsAppDeliveryStatus === 'SENT' ? (
+                  <>
+                    <Check className="w-3.5 h-3.5" />
+                    <span>Sent!</span>
+                  </>
+                ) : whatsAppDeliveryStatus === 'FAILED' ? (
+                  <>
+                    <RotateCcw className="w-3.5 h-3.5" />
+                    <span>Retry PDF</span>
+                  </>
+                ) : (
+                  <>
+                    <MessageSquare className="w-3.5 h-3.5" />
+                    <span>WhatsApp PDF</span>
+                  </>
+                )}
               </button>
             </div>
 

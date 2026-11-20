@@ -648,6 +648,100 @@ _Please arrive on time, inspect & weigh garments at customer doorstep._`;
   },
 
   /**
+   * Automatically uploads invoice PDF and dispatches approved Meta WhatsApp Utility template
+   * in the background via secure serverless endpoint /api/whatsapp/send-invoice.
+   * Completely avoids opening popup tabs or exposing Meta tokens in the browser.
+   */
+  async sendCustomerWhatsAppInvoicePdf({ order, pdfBlob, phone, customerName, terminalId }) {
+    if (!order) return { success: false, error: 'Order object is required.' };
+
+    const targetPhone = phone || order.whatsapp || order.phone || order.customer?.whatsapp || order.customer?.phone || '';
+    const cleanPhone = this.formatWhatsAppNumber(targetPhone);
+    if (!cleanPhone) {
+      return { success: false, error: 'A valid 10-digit WhatsApp phone number is required.' };
+    }
+
+    const targetName = customerName || order.customerName || order.customer?.name || 'Valued Customer';
+    const invoiceNum = order.orderNumber || order.invoiceNumber || order.id || 'TW-INVOICE';
+    const activeTermId = terminalId || order.terminalId || 'counter-1';
+
+    // If pdfBlob not passed, generate it client-side
+    let binaryBlob = pdfBlob;
+    if (!binaryBlob) {
+      try {
+        const { generateInvoicePDFBlob } = await import('./pdfInvoiceGenerator.js');
+        binaryBlob = generateInvoicePDFBlob(order);
+      } catch (pdfErr) {
+        return { success: false, error: `Failed to generate invoice PDF: ${pdfErr.message}` };
+      }
+    }
+
+    try {
+      const formData = new FormData();
+      formData.append('customerName', targetName);
+      formData.append('customerPhone', cleanPhone);
+      formData.append('invoiceNumber', invoiceNum);
+      formData.append('terminalId', activeTermId);
+      formData.append('pdfFile', binaryBlob, `TechWash_Invoice_${invoiceNum}.pdf`);
+
+      const controller = new AbortController();
+      const timeoutId = setTimeout(() => controller.abort(), 30000); // 30s timeout
+
+      const res = await fetch('/api/whatsapp/send-invoice', {
+        method: 'POST',
+        headers: {
+          'X-Terminal-Id': activeTermId
+        },
+        body: formData,
+        signal: controller.signal
+      });
+
+      clearTimeout(timeoutId);
+
+      const data = await res.json().catch(() => ({ success: false, error: `HTTP ${res.status} response from server` }));
+
+      if (res.ok && data.success) {
+        // Record in Firestore if order has localId or orderNumber
+        if (order.id && isFirebaseConfigured && db) {
+          try {
+            const orderRef = doc(db, 'orders', order.id);
+            await updateDoc(orderRef, {
+              whatsappNotification: {
+                status: 'SENT',
+                messageId: data.messageId,
+                mediaId: data.mediaId,
+                recipientPhone: cleanPhone,
+                lastSentAt: new Date().toISOString()
+              }
+            });
+          } catch (e) {}
+        }
+
+        return {
+          success: true,
+          status: 'SENT',
+          messageId: data.messageId,
+          mediaId: data.mediaId,
+          recipient: cleanPhone
+        };
+      } else {
+        return {
+          success: false,
+          status: 'FAILED',
+          error: data.error || `Server HTTP ${res.status}: Failed to dispatch WhatsApp invoice.`
+        };
+      }
+    } catch (err) {
+      const isAbort = err.name === 'AbortError';
+      return {
+        success: false,
+        status: 'FAILED',
+        error: isAbort ? 'Request timed out while connecting to Meta WhatsApp servers.' : err.message
+      };
+    }
+  },
+
+  /**
    * 1-Click Manual WhatsApp Sender (Directly opens WhatsApp Web / Mobile app with clean text)
    */
   openWhatsAppManual(phone, message) {
