@@ -654,6 +654,8 @@ _Please arrive on time, inspect & weigh garments at customer doorstep._`;
    */
   async sendCustomerWhatsAppInvoicePdf({ order, pdfBlob, phone, customerName, terminalId }) {
     if (!order) return { success: false, error: 'Order object is required.' };
+    const nowMs = () => (typeof performance !== 'undefined' ? performance.now() : Date.now());
+    const startMs = nowMs();
 
     const targetPhone = phone || order.whatsapp || order.phone || order.customer?.whatsapp || order.customer?.phone || '';
     const cleanPhone = this.formatWhatsAppNumber(targetPhone);
@@ -667,6 +669,7 @@ _Please arrive on time, inspect & weigh garments at customer doorstep._`;
 
     // If pdfBlob not passed, generate it client-side
     let binaryBlob = pdfBlob;
+    const pdfStart = nowMs();
     if (!binaryBlob) {
       try {
         const { generateInvoicePDFBlob } = await import('./pdfInvoiceGenerator.js');
@@ -675,6 +678,7 @@ _Please arrive on time, inspect & weigh garments at customer doorstep._`;
         return { success: false, error: `Failed to generate invoice PDF: ${pdfErr.message}` };
       }
     }
+    const pdfGenMs = Math.round(nowMs() - pdfStart);
 
     try {
       const formData = new FormData();
@@ -687,6 +691,7 @@ _Please arrive on time, inspect & weigh garments at customer doorstep._`;
       const controller = new AbortController();
       const timeoutId = setTimeout(() => controller.abort(), 30000); // 30s timeout
 
+      const apiStart = nowMs();
       const res = await fetch('/api/whatsapp/send-invoice', {
         method: 'POST',
         headers: {
@@ -699,9 +704,12 @@ _Please arrive on time, inspect & weigh garments at customer doorstep._`;
       clearTimeout(timeoutId);
 
       const data = await res.json().catch(() => ({ success: false, error: `HTTP ${res.status} response from server` }));
+      const apiRoundTripMs = Math.round(nowMs() - apiStart);
 
       if (res.ok && data.success) {
         // Record in Firestore if order has localId or orderNumber
+        const fsClientStart = nowMs();
+        let clientFirestoreError = null;
         if (order.id && isFirebaseConfigured && db) {
           try {
             const orderRef = doc(db, 'orders', order.id);
@@ -714,21 +722,39 @@ _Please arrive on time, inspect & weigh garments at customer doorstep._`;
                 lastSentAt: new Date().toISOString()
               }
             });
-          } catch (e) {}
+          } catch (e) {
+            clientFirestoreError = e.message;
+          }
         }
+        const clientFirestoreMs = Math.round(nowMs() - fsClientStart);
+        const totalClientMs = Math.round(nowMs() - startMs);
 
         return {
           success: true,
           status: 'SENT',
           messageId: data.messageId,
           mediaId: data.mediaId,
-          recipient: cleanPhone
+          recipient: cleanPhone,
+          timings: {
+            pdfGenMs,
+            apiRoundTripMs,
+            clientFirestoreMs,
+            clientFirestoreError,
+            totalClientMs,
+            ...(data.timings || {})
+          }
         };
       } else {
         return {
           success: false,
           status: 'FAILED',
-          error: data.error || `Server HTTP ${res.status}: Failed to dispatch WhatsApp invoice.`
+          error: data.error || `Server HTTP ${res.status}: Failed to dispatch WhatsApp invoice.`,
+          timings: {
+            pdfGenMs,
+            apiRoundTripMs,
+            totalClientMs: Math.round(nowMs() - startMs),
+            ...(data.timings || {})
+          }
         };
       }
     } catch (err) {
@@ -736,7 +762,11 @@ _Please arrive on time, inspect & weigh garments at customer doorstep._`;
       return {
         success: false,
         status: 'FAILED',
-        error: isAbort ? 'Request timed out while connecting to Meta WhatsApp servers.' : err.message
+        error: isAbort ? 'Request timed out while connecting to Meta WhatsApp servers.' : err.message,
+        timings: {
+          pdfGenMs,
+          totalClientMs: Math.round(nowMs() - startMs)
+        }
       };
     }
   },

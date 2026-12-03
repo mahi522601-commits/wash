@@ -237,7 +237,7 @@ export const BillingMachinePage = () => {
   const { terminalId } = useParams();
   const navigate = useNavigate();
   const [searchParams, setSearchParams] = useSearchParams();
-  const { success, error, info } = useToast();
+  const { success, error, info, addToast } = useToast();
 
   const activeTerminalId = terminalAuthService.normalizeTerminalId(terminalId);
   const defaultCounterNumber = activeTerminalId === 'counter-2' ? '2' : (activeTerminalId === 'counter-3' ? '3' : '1');
@@ -1091,13 +1091,19 @@ export const BillingMachinePage = () => {
 
     setIsCreatingBill(true);
     try {
+      const nowPerf = () => (typeof performance !== 'undefined' ? performance.now() : Date.now());
+      const billStartMs = nowPerf();
+
       // Only set weight if manually entered by cashier (do not calculate weight automatically from garment count)
       const totalWeighedKg = (Number(billForm.foldWeightKg) || 0) + (Number(billForm.ironWeightKg) || 0) || (billForm.pricingType === 'per_kg' && Number(billForm.weightKg) > 0 ? Number(billForm.weightKg) : null);
       const isWeightEntered = Boolean(totalWeighedKg && totalWeighedKg > 0);
       const estWeight = isWeightEntered ? totalWeighedKg : null;
 
       // Generate next 5-digit sequential number or use cashier-entered 4-digit offline bill slip number
+      const seqStart = nowPerf();
       const seqData = await orderService.getNextOrderSequence();
+      const sequenceMs = Math.round(nowPerf() - seqStart);
+      const seqDiag = orderService.getLastSequenceDiagnostics?.() || null;
       const customBill = billForm.manualBillNumber?.trim();
       const finalOrderNum = customBill 
         ? (customBill.startsWith('TW-') ? customBill : `TW-${customBill}`)
@@ -1268,9 +1274,69 @@ export const BillingMachinePage = () => {
         },
       };
 
+      const createStart = nowPerf();
       const created = await orderService.createOrder(orderPayload);
+      const createOrderMs = Math.round(nowPerf() - createStart);
+      const createDiag = orderService.getLastCreateDiagnostics?.() || null;
+
       setLastCreatedOrder(created);
+
+      const statsStart = nowPerf();
       await loadRealtimeShiftStats();
+      const shiftStatsMs = Math.round(nowPerf() - statsStart);
+      const totalBillMs = Math.round(nowPerf() - billStartMs);
+
+      // Inspect storage errors & slow steps so cashier sees exact bottleneck if storage/sync is slow
+      const storageProblems = [];
+      if (createDiag?.localStorageError) {
+        storageProblems.push(`Browser LocalStorage Full/Failed (${createDiag.localStorageError})`);
+      } else if ((createDiag?.localStorageBytes || 0) > 3500000) {
+        storageProblems.push(`Browser LocalStorage near limit (${(createDiag.localStorageBytes / (1024 * 1024)).toFixed(2)} MB)`);
+      }
+      if (createDiag?.indexedDbError) {
+        storageProblems.push(`IndexedDB Error (${createDiag.indexedDbError})`);
+      }
+      if (createDiag?.physicalDiskResult?.connected && !createDiag?.physicalDiskResult?.ok) {
+        storageProblems.push(`C:\\TechWash Folder Write Error (${createDiag.physicalDiskResult.error || createDiag.physicalDiskResult.failedFiles?.join(', ') || 'Write failed'})`);
+      }
+      if (seqDiag?.error) {
+        storageProblems.push(`Bill Sequence Error (${seqDiag.error})`);
+      }
+      if (createDiag?.firestoreError) {
+        storageProblems.push(`Firestore Save Error (${createDiag.firestoreError})`);
+      }
+
+      const slowBottlenecks = [];
+      if (sequenceMs >= 800) slowBottlenecks.push(`Sequence: ${(sequenceMs / 1000).toFixed(1)}s`);
+      if ((createDiag?.indexedDbMs || 0) >= 800) slowBottlenecks.push(`IndexedDB: ${(createDiag.indexedDbMs / 1000).toFixed(1)}s`);
+      if ((createDiag?.firestoreMs || 0) >= 800) slowBottlenecks.push(`Firestore Save: ${(createDiag.firestoreMs / 1000).toFixed(1)}s`);
+      if ((createDiag?.localBridgeMs || 0) >= 800) slowBottlenecks.push(`Local Bridge (9123): ${(createDiag.localBridgeMs / 1000).toFixed(1)}s [${createDiag.localBridgeStatus || 'timeout'}]`);
+      if ((createDiag?.physicalDiskMs || 0) >= 800) slowBottlenecks.push(`C:\\TechWash Disk: ${(createDiag.physicalDiskMs / 1000).toFixed(1)}s (${createDiag.physicalDiskResult?.orderCount || 0} orders)`);
+      if ((createDiag?.localStorageMs || 0) >= 500) slowBottlenecks.push(`LocalStorage JSON: ${(createDiag.localStorageMs / 1000).toFixed(1)}s`);
+      if (shiftStatsMs >= 800) slowBottlenecks.push(`Shift Stats Reload: ${(shiftStatsMs / 1000).toFixed(1)}s`);
+
+      if (storageProblems.length > 0 || slowBottlenecks.length > 0 || totalBillMs >= 2000) {
+        console.warn('[POS Bill Diagnostics]', {
+          orderNumber: created.orderNumber,
+          totalBillMs,
+          sequenceMs,
+          createOrderMs,
+          shiftStatsMs,
+          seqDiag,
+          createDiag,
+        });
+        const problemParts = [...storageProblems, ...slowBottlenecks];
+        addToast({
+          type: 'warning',
+          title: storageProblems.length > 0
+            ? 'Storage / Sync Problem Detected'
+            : `Slow Bill Generation (${(totalBillMs / 1000).toFixed(1)}s)`,
+          message: problemParts.length > 0
+            ? `Cause: ${problemParts.join(' • ')}`
+            : `Total bill creation took ${(totalBillMs / 1000).toFixed(1)}s across local & cloud saves.`,
+          duration: 10000,
+        });
+      }
 
       success('Invoice Created!', `Bill #${created.orderNumber} (₹${finalGrandTotal}) saved successfully.`);
 
@@ -1281,7 +1347,10 @@ export const BillingMachinePage = () => {
       if (billForm.autoSendWhatsApp) {
         // Automatically upload PDF to Meta and dispatch approved Utility template in the background
         try {
+          const pdfGenStart = nowPerf();
           const pdfBlob = generateInvoicePDFBlob(created);
+          const clientPdfMs = Math.round(nowPerf() - pdfGenStart);
+
           whatsappNotificationService.sendCustomerWhatsAppInvoicePdf({
             order: created,
             pdfBlob,
@@ -1289,10 +1358,30 @@ export const BillingMachinePage = () => {
             customerName: created.customerName,
             terminalId: resolvedTerminalId
           }).then(res => {
+            const t = res.timings || {};
+            const totalWaMs = (t.totalClientMs || 0) + clientPdfMs;
             if (res.success) {
-              info('WhatsApp Delivered', `Official invoice PDF delivered to customer (+${cleanPhone}) via WhatsApp.`);
+              info('WhatsApp Delivered', `Official invoice PDF delivered to customer (+${cleanPhone}) via WhatsApp in ${(totalWaMs / 1000).toFixed(1)}s.`);
+              if (totalWaMs >= 3000) {
+                const netColdStartMs = Math.max(0, (t.apiRoundTripMs || 0) - (t.totalServerMs || 0));
+                const waCauses = [];
+                if (netColdStartMs >= 800) waCauses.push(`Network/Vercel Cold Start: ${(netColdStartMs / 1000).toFixed(1)}s`);
+                if ((t.mediaUploadMs || 0) >= 800) waCauses.push(`Meta PDF Upload: ${(t.mediaUploadMs / 1000).toFixed(1)}s`);
+                if ((t.templateSendMs || 0) >= 800) waCauses.push(`Meta Template Send: ${(t.templateSendMs / 1000).toFixed(1)}s`);
+                if ((t.firestoreMs || 0) + (t.clientFirestoreMs || 0) >= 600) waCauses.push(`Firestore Log: ${(((t.firestoreMs || 0) + (t.clientFirestoreMs || 0)) / 1000).toFixed(1)}s`);
+                if (t.firestoreError || t.clientFirestoreError) waCauses.push(`Firestore Warning: ${t.firestoreError || t.clientFirestoreError}`);
+
+                addToast({
+                  type: 'warning',
+                  title: `Slow WhatsApp Dispatch (${(totalWaMs / 1000).toFixed(1)}s)`,
+                  message: waCauses.length > 0
+                    ? `Breakdown: ${waCauses.join(' • ')}`
+                    : `PDF: ${clientPdfMs}ms • Server+Meta: ${(totalWaMs / 1000).toFixed(1)}s`,
+                  duration: 9000,
+                });
+              }
             } else {
-              console.warn('WhatsApp automatic delivery warning:', res.error);
+              console.warn('WhatsApp automatic delivery warning:', res.error, t);
               error('WhatsApp Delivery Notice', `Could not automatically deliver WhatsApp PDF (+${cleanPhone}): ${res.error}. You can retry anytime from the receipt.`);
             }
           }).catch(err => {

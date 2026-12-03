@@ -798,70 +798,84 @@ export const localDbService = {
    * Writes order data to Data/orders.json and genuine .pdf invoice to Invoices/<dateKey>/<billNumber>.pdf
    */
   async writeOrderToPhysicalStorage(order, targetFolder = 'Admin') {
-    if (!order) return;
+    if (!order) return { connected: false, ok: false, error: 'Missing order' };
     try {
       const handle = await this.getDirectoryHandle();
-      if (handle) {
-        const foldersToUpdate = new Set(['Admin']);
-        if (targetFolder) foldersToUpdate.add(targetFolder);
-        if (order.terminalId === 'counter-1' || !order.terminalId) {
-          foldersToUpdate.add('POS-01');
-        } else if (order.terminalId === 'counter-2') {
-          foldersToUpdate.add('POS-02');
-        } else if (order.terminalId === 'counter-3') {
-          foldersToUpdate.add('POS-03');
-        }
-
-        const allOrders = await this.getLocalOrders();
-        
-        let dateKey = order.dateKey;
-        if (!dateKey || !/^\d{4}-\d{2}-\d{2}$/.test(dateKey)) {
-          if (order.createdAt) dateKey = String(order.createdAt).slice(0, 10);
-          else if (order.pickupDate) dateKey = String(order.pickupDate).slice(0, 10);
-          else dateKey = new Date().toISOString().slice(0, 10);
-        }
-
-        const dayOrders = allOrders.filter(o => {
-          const oDate = o.dateKey || (o.createdAt ? String(o.createdAt).slice(0, 10) : '') || '';
-          return oDate === dateKey;
-        });
-
-        const billNumber = String(order.orderNumber || order.manualBillNumber || order.id || order.localId || 'BILL').trim();
-        const pdfBlob = generateInvoicePDFBlob(order);
-
-        // 1. Update Subfolders: Admin, POS-01, POS-02, POS-03
-        for (const fName of foldersToUpdate) {
-          try {
-            const fHandle = await handle.getDirectoryHandle(fName, { create: true });
-            const dataHandle = await fHandle.getDirectoryHandle('Data', { create: true });
-            await this._writeJsonFile(dataHandle, 'orders.json', allOrders);
-            await this._writeJsonFile(dataHandle, `${dateKey}.json`, dayOrders);
-
-            // SAVE AS REAL .pdf IN Invoices/<dateKey>/<billNumber>.pdf
-            const invDirHandle = await fHandle.getDirectoryHandle('Invoices', { create: true });
-            const dateInvDirHandle = await invDirHandle.getDirectoryHandle(dateKey, { create: true });
-            await this._writeBinaryFile(dateInvDirHandle, `${billNumber}.pdf`, pdfBlob);
-
-            // ALSO SAVE AS REAL .pdf IN dedicated PDFs/<dateKey>/<billNumber>.pdf
-            const pdfDirHandle = await fHandle.getDirectoryHandle('PDFs', { create: true });
-            const datePdfDirHandle = await pdfDirHandle.getDirectoryHandle(dateKey, { create: true });
-            await this._writeBinaryFile(datePdfDirHandle, `${billNumber}.pdf`, pdfBlob);
-          } catch (e) {}
-        }
-
-        // 2. Mirror into Root Invoices/<dateKey>/ and PDFs/<dateKey>/ for fast 1-click access
-        try {
-          const rootInvHandle = await handle.getDirectoryHandle('Invoices', { create: true });
-          const rootDateInvHandle = await rootInvHandle.getDirectoryHandle(dateKey, { create: true });
-          await this._writeBinaryFile(rootDateInvHandle, `${billNumber}.pdf`, pdfBlob);
-
-          const rootPdfHandle = await handle.getDirectoryHandle('PDFs', { create: true });
-          const rootDatePdfHandle = await rootPdfHandle.getDirectoryHandle(dateKey, { create: true });
-          await this._writeBinaryFile(rootDatePdfHandle, `${billNumber}.pdf`, pdfBlob);
-        } catch (e) {}
+      if (!handle) {
+        return { connected: false, ok: true };
       }
+      const foldersToUpdate = new Set(['Admin']);
+      if (targetFolder) foldersToUpdate.add(targetFolder);
+      if (order.terminalId === 'counter-1' || !order.terminalId) {
+        foldersToUpdate.add('POS-01');
+      } else if (order.terminalId === 'counter-2') {
+        foldersToUpdate.add('POS-02');
+      } else if (order.terminalId === 'counter-3') {
+        foldersToUpdate.add('POS-03');
+      }
+
+      const allOrders = await this.getLocalOrders();
+      
+      let dateKey = order.dateKey;
+      if (!dateKey || !/^\d{4}-\d{2}-\d{2}$/.test(dateKey)) {
+        if (order.createdAt) dateKey = String(order.createdAt).slice(0, 10);
+        else if (order.pickupDate) dateKey = String(order.pickupDate).slice(0, 10);
+        else dateKey = new Date().toISOString().slice(0, 10);
+      }
+
+      const dayOrders = allOrders.filter(o => {
+        const oDate = o.dateKey || (o.createdAt ? String(o.createdAt).slice(0, 10) : '') || '';
+        return oDate === dateKey;
+      });
+
+      const billNumber = String(order.orderNumber || order.manualBillNumber || order.id || order.localId || 'BILL').trim();
+      const pdfBlob = generateInvoicePDFBlob(order);
+      const failedFiles = [];
+
+      // 1. Update Subfolders: Admin, POS-01, POS-02, POS-03
+      for (const fName of foldersToUpdate) {
+        try {
+          const fHandle = await handle.getDirectoryHandle(fName, { create: true });
+          const dataHandle = await fHandle.getDirectoryHandle('Data', { create: true });
+          if (!(await this._writeJsonFile(dataHandle, 'orders.json', allOrders))) failedFiles.push(`${fName}/Data/orders.json`);
+          if (!(await this._writeJsonFile(dataHandle, `${dateKey}.json`, dayOrders))) failedFiles.push(`${fName}/Data/${dateKey}.json`);
+
+          // SAVE AS REAL .pdf IN Invoices/<dateKey>/<billNumber>.pdf
+          const invDirHandle = await fHandle.getDirectoryHandle('Invoices', { create: true });
+          const dateInvDirHandle = await invDirHandle.getDirectoryHandle(dateKey, { create: true });
+          if (!(await this._writeBinaryFile(dateInvDirHandle, `${billNumber}.pdf`, pdfBlob))) failedFiles.push(`${fName}/Invoices/${billNumber}.pdf`);
+
+          // ALSO SAVE AS REAL .pdf IN dedicated PDFs/<dateKey>/<billNumber>.pdf
+          const pdfDirHandle = await fHandle.getDirectoryHandle('PDFs', { create: true });
+          const datePdfDirHandle = await pdfDirHandle.getDirectoryHandle(dateKey, { create: true });
+          if (!(await this._writeBinaryFile(datePdfDirHandle, `${billNumber}.pdf`, pdfBlob))) failedFiles.push(`${fName}/PDFs/${billNumber}.pdf`);
+        } catch (e) {
+          failedFiles.push(`${fName}: ${e.message}`);
+        }
+      }
+
+      // 2. Mirror into Root Invoices/<dateKey>/ and PDFs/<dateKey>/ for fast 1-click access
+      try {
+        const rootInvHandle = await handle.getDirectoryHandle('Invoices', { create: true });
+        const rootDateInvHandle = await rootInvHandle.getDirectoryHandle(dateKey, { create: true });
+        if (!(await this._writeBinaryFile(rootDateInvHandle, `${billNumber}.pdf`, pdfBlob))) failedFiles.push(`Invoices/${billNumber}.pdf`);
+
+        const rootPdfHandle = await handle.getDirectoryHandle('PDFs', { create: true });
+        const rootDatePdfHandle = await rootPdfHandle.getDirectoryHandle(dateKey, { create: true });
+        if (!(await this._writeBinaryFile(rootDatePdfHandle, `${billNumber}.pdf`, pdfBlob))) failedFiles.push(`PDFs/${billNumber}.pdf`);
+      } catch (e) {
+        failedFiles.push(`Root PDFs: ${e.message}`);
+      }
+
+      return {
+        connected: true,
+        ok: failedFiles.length === 0,
+        orderCount: allOrders.length,
+        failedFiles,
+      };
     } catch (e) {
       console.warn('writeOrderToPhysicalStorage notice:', e);
+      return { connected: true, ok: false, error: e.message };
     }
   },
 

@@ -246,6 +246,7 @@ export default async function handler(req, res) {
     return res.status(405).json({ success: false, error: 'Method Not Allowed. Use POST.' });
   }
 
+  const reqStartMs = Date.now();
   cleanExpiredCache();
 
   if (!TOKEN || !PHONE_ID) {
@@ -376,6 +377,7 @@ export default async function handler(req, res) {
 
     // 5. Upload PDF to Meta WhatsApp Cloud API Media
     let mediaId;
+    const uploadStart = Date.now();
     try {
       mediaId = await uploadPdfToMetaMedia(pdfBuffer, safeFilename);
     } catch (uploadErr) {
@@ -383,12 +385,15 @@ export default async function handler(req, res) {
       return res.status(502).json({
         success: false,
         step: 'MEDIA_UPLOAD',
-        error: uploadErr.message
+        error: uploadErr.message,
+        timings: { mediaUploadMs: Date.now() - uploadStart, totalServerMs: Date.now() - reqStartMs }
       });
     }
+    const mediaUploadMs = Date.now() - uploadStart;
 
     // 6. Send Approved WhatsApp Utility Template Message
     let dispatchResult;
+    const msgStart = Date.now();
     try {
       dispatchResult = await sendWhatsAppTemplateMessage({
         recipientPhone: cleanPhone,
@@ -401,9 +406,11 @@ export default async function handler(req, res) {
       return res.status(502).json({
         success: false,
         step: 'TEMPLATE_MESSAGE_DISPATCH',
-        error: msgErr.message
+        error: msgErr.message,
+        timings: { mediaUploadMs, templateSendMs: Date.now() - msgStart, totalServerMs: Date.now() - reqStartMs }
       });
     }
+    const templateSendMs = Date.now() - msgStart;
 
     // 7. Update Cache with Successful Delivery
     dispatchCache.set(idempotencyKey, {
@@ -414,6 +421,8 @@ export default async function handler(req, res) {
     });
 
     // 8. Optional: Update Order in Firebase Firestore if initialized
+    const fsStart = Date.now();
+    let firestoreError = null;
     try {
       const { getFirebaseAdmin } = await import('../_utils/firebaseAdmin.js');
       const { db } = getFirebaseAdmin();
@@ -432,9 +441,11 @@ export default async function handler(req, res) {
         }, { merge: true });
       }
     } catch (dbErr) {
+      firestoreError = dbErr.message;
       // Non-critical: Logging or database update failure should not fail customer delivery
       console.warn('Optional Firestore update skipped:', dbErr.message);
     }
+    const firestoreMs = Date.now() - fsStart;
 
     return res.status(200).json({
       success: true,
@@ -442,7 +453,14 @@ export default async function handler(req, res) {
       messageId: dispatchResult.messageId,
       mediaId,
       recipient: cleanPhone,
-      invoiceNumber
+      invoiceNumber,
+      timings: {
+        mediaUploadMs,
+        templateSendMs,
+        firestoreMs,
+        firestoreError,
+        totalServerMs: Date.now() - reqStartMs
+      }
     });
 
   } catch (err) {

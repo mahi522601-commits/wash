@@ -253,6 +253,10 @@ let _ordersMemoryCacheTime = 0;
 let _ordersInFlightPromise = null;
 const ORDERS_CACHE_TTL = 10000; // 10 seconds
 
+// Non-persistent per-operation diagnostics (never stored in Firestore order documents)
+let _lastSequenceDiagnostics = null;
+let _lastCreateDiagnostics = null;
+
 export const invalidateOrdersMemoryCache = () => {
   _ordersMemoryCache = null;
   _ordersMemoryCacheTime = 0;
@@ -260,14 +264,25 @@ export const invalidateOrdersMemoryCache = () => {
 };
 
 export const orderService = {
+  getLastSequenceDiagnostics() {
+    return _lastSequenceDiagnostics;
+  },
+
+  getLastCreateDiagnostics() {
+    return _lastCreateDiagnostics;
+  },
+
   /**
    * Generates next sequential 5-digit order number (e.g. 00001 -> 99999, TW-00001)
    */
   async getNextOrderSequence() {
+    const t0 = typeof performance !== 'undefined' ? performance.now() : Date.now();
+    const seqDiag = { totalMs: 0, firestoreMs: 0, fullScan: false, error: null };
     let nextSeq = 1;
 
     // 1. Try Firebase Firestore settings/order_sequence
     if (isFirebaseConfigured && db) {
+      const fsStart = typeof performance !== 'undefined' ? performance.now() : Date.now();
       try {
         const seqRef = doc(db, 'settings', 'order_sequence');
         const snap = await getDoc(seqRef);
@@ -276,6 +291,7 @@ export const orderService = {
           const current = Number(data.currentSeq || data.counter || 0);
           nextSeq = current + 1;
         } else {
+          seqDiag.fullScan = true;
           // Initialize sequence counter from existing orders in Firestore
           const ordersSnap = await getDocs(collection(db, 'orders'));
           if (!ordersSnap.empty) {
@@ -295,8 +311,10 @@ export const orderService = {
         }
         await setDoc(seqRef, { currentSeq: nextSeq, updatedAt: new Date().toISOString() }, { merge: true });
       } catch (e) {
+        seqDiag.error = e.message || String(e);
         console.warn("Firestore order sequence fetch error:", e);
       }
+      seqDiag.firestoreMs = Math.round((typeof performance !== 'undefined' ? performance.now() : Date.now()) - fsStart);
     }
 
     // 2. Fallback / Sync with local storage
@@ -306,7 +324,12 @@ export const orderService = {
         nextSeq = storedSeq + 1;
       }
       localStorage.setItem(ORDER_SEQ_KEY, String(nextSeq));
-    } catch (e) {}
+    } catch (e) {
+      if (!seqDiag.error) seqDiag.error = `LocalStorage sequence error: ${e.name || e.message}`;
+    }
+
+    seqDiag.totalMs = Math.round((typeof performance !== 'undefined' ? performance.now() : Date.now()) - t0);
+    _lastSequenceDiagnostics = seqDiag;
 
     const formattedSeq = String(nextSeq).padStart(5, '0');
     return {
@@ -563,14 +586,38 @@ export const orderService = {
       assignedStaff: orderPayload.assignedStaff || null,
     };
 
+    const nowMs = () => (typeof performance !== 'undefined' ? performance.now() : Date.now());
+    const createStart = nowMs();
+    const diag = {
+      orderNumber,
+      indexedDbMs: 0,
+      indexedDbError: null,
+      firestoreMs: 0,
+      firestoreError: null,
+      syncQueueMs: 0,
+      syncQueueError: null,
+      localBridgeMs: 0,
+      localBridgeStatus: null,
+      physicalDiskMs: 0,
+      physicalDiskResult: null,
+      localStorageMs: 0,
+      localStorageBytes: 0,
+      localStorageError: null,
+      totalMs: 0,
+    };
+
     // STEP 1: Save transaction to browser IndexedDB FIRST (orders, customers, payments & dues stores)
+    let tStep = nowMs();
     try {
       await localDbService.saveLocalOrder(fullOrder);
     } catch (e) {
+      diag.indexedDbError = e.message || String(e);
       console.warn('IndexedDB order write notice:', e);
     }
+    diag.indexedDbMs = Math.round(nowMs() - tStep);
 
     // STEP 1B: Immediately sync to Firebase Firestore under orderNumber and localId
+    tStep = nowMs();
     if (isFirebaseConfigured && db) {
       try {
         if (orderNumber) {
@@ -580,28 +627,48 @@ export const orderService = {
           await setDoc(doc(db, 'orders', String(localId)), fullOrder, { merge: true });
         }
       } catch (e) {
+        diag.firestoreError = e.message || String(e);
         console.warn('Direct Firestore save notice (syncQueue will retry):', e);
       }
     }
+    diag.firestoreMs = Math.round(nowMs() - tStep);
 
     // STEP 2: Enqueue into IndexedDB Synchronization Queue (status: SYNC_PENDING)
-    await syncQueueService.enqueueTransaction(fullOrder, 'CREATE');
+    tStep = nowMs();
+    try {
+      await syncQueueService.enqueueTransaction(fullOrder, 'CREATE');
+    } catch (e) {
+      diag.syncQueueError = e.message || String(e);
+    }
+    diag.syncQueueMs = Math.round(nowMs() - tStep);
 
     // STEP 3: Save PDF Invoice & Excel export via Local Windows Bridge
+    tStep = nowMs();
     try {
-      await posBridgeService.saveTransaction(fullOrder, activeTerminalId);
+      const bridgeRes = await posBridgeService.saveTransaction(fullOrder, activeTerminalId);
+      if (bridgeRes && bridgeRes.ok === false) {
+        diag.localBridgeStatus = bridgeRes.error || (bridgeRes.offline ? 'Local Bridge offline/unreachable' : 'Failed');
+      } else {
+        diag.localBridgeStatus = 'ok';
+      }
     } catch (e) {
+      diag.localBridgeStatus = e.message || String(e);
       console.warn('Local bridge PDF/Excel write notice:', e);
     }
+    diag.localBridgeMs = Math.round(nowMs() - tStep);
 
     // STEP 3B: Write order directly to physical C:\TechWash storage if folder handle is connected
+    tStep = nowMs();
     try {
-      await localDbService.writeOrderToPhysicalStorage(fullOrder);
+      diag.physicalDiskResult = await localDbService.writeOrderToPhysicalStorage(fullOrder);
     } catch (e) {
+      diag.physicalDiskResult = { connected: true, ok: false, error: e.message || String(e) };
       console.warn('Physical storage order write notice:', e);
     }
+    diag.physicalDiskMs = Math.round(nowMs() - tStep);
 
     // STEP 4: Save in local storage fallback cache & dispatch UI events
+    tStep = nowMs();
     try {
       let localOrders = [];
       try {
@@ -610,8 +677,16 @@ export const orderService = {
         localOrders = [];
       }
       const updatedLocal = [fullOrder, ...localOrders.filter(o => o.id !== fullOrder.id && o.orderNumber !== fullOrder.orderNumber)];
-      localStorage.setItem(ORDERS_STORAGE_KEY, JSON.stringify(updatedLocal));
-    } catch (e) {}
+      const serialized = JSON.stringify(updatedLocal);
+      diag.localStorageBytes = serialized.length;
+      localStorage.setItem(ORDERS_STORAGE_KEY, serialized);
+    } catch (e) {
+      diag.localStorageError = `${e.name || 'Error'}: ${e.message || String(e)}`;
+      console.warn('LocalStorage order cache notice:', e);
+    }
+    diag.localStorageMs = Math.round(nowMs() - tStep);
+    diag.totalMs = Math.round(nowMs() - createStart);
+    _lastCreateDiagnostics = diag;
 
     invalidateOrdersMemoryCache();
 
