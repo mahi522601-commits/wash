@@ -55,32 +55,222 @@ export const ReceiptModal = ({
     };
   }, [isOpen]);
 
-  // Dynamically set @page size for 80mm thermal roll printing without breaking A4 reports
-  useEffect(() => {
+  // Measure exact rendered receipt height and inject strict numeric @page { size: 80mm <height>mm }
+  // (Chromium ignores `size: 80mm auto` and falls back to A4!)
+  const getThermalHeightMm = (receiptEl) => {
+    if (!receiptEl) return 150;
+    const rectHeightPx = Math.max(
+      receiptEl.scrollHeight || 0,
+      receiptEl.getBoundingClientRect?.().height || 0
+    );
+    if (rectHeightPx > 0) {
+      // Exact px (96dpi) -> mm, plus minimal 3mm cutter clearance (no wasted paper!)
+      return Math.max(70, Math.ceil((rectHeightPx * 25.4) / 96) + 3);
+    }
+    return 150;
+  };
+
+  const applyThermalPageSize = () => {
     const styleId = 'techwash-dynamic-page-size';
     let styleEl = document.getElementById(styleId);
+    if (!styleEl) {
+      styleEl = document.createElement('style');
+      styleEl.id = styleId;
+      document.head.appendChild(styleEl);
+    }
+    const receiptEl = document.getElementById('techwash-printable-receipt');
+    const heightMm = getThermalHeightMm(receiptEl);
+    styleEl.textContent = `@page { size: 80mm ${heightMm}mm; margin: 0mm; }`;
+  };
 
+  // Dedicated zero-A4 isolated iframe printer for 80mm thermal roll (DCode DC3R1 / 72mm print width)
+  const printThermalInIsolatedIframe = () => {
+    const receiptEl = document.getElementById('techwash-printable-receipt');
+    if (!receiptEl) {
+      window.print();
+      return;
+    }
+
+    const oldFrame = document.getElementById('techwash-thermal-print-frame');
+    if (oldFrame) oldFrame.remove();
+
+    const iframe = document.createElement('iframe');
+    iframe.id = 'techwash-thermal-print-frame';
+    iframe.style.position = 'fixed';
+    iframe.style.right = '0';
+    iframe.style.bottom = '0';
+    iframe.style.width = '80mm';
+    iframe.style.height = '1px';
+    iframe.style.border = '0';
+    iframe.style.opacity = '0';
+    iframe.style.pointerEvents = 'none';
+    document.body.appendChild(iframe);
+
+    const doc = iframe.contentDocument || iframe.contentWindow?.document;
+    if (!doc) {
+      iframe.remove();
+      window.print();
+      return;
+    }
+
+    // Collect active stylesheets (Tailwind compiled styles) so preview & print match 1:1
+    const styleTags = Array.from(document.querySelectorAll('link[rel="stylesheet"], style'))
+      .filter((el) => el.id !== 'techwash-dynamic-page-size')
+      .map((el) => {
+        if (el.tagName === 'LINK') {
+          return `<link rel="stylesheet" href="${el.href}" />`;
+        }
+        // Strip any global A4 @page rule before injecting into the thermal print iframe
+        const cleaned = (el.textContent || '').replace(/@page\s*\{[^}]*\}/gi, '');
+        return `<style>${cleaned}</style>`;
+      })
+      .join('\n');
+
+    const receiptCloneHtml = receiptEl.outerHTML;
+    const estHeightMm = getThermalHeightMm(receiptEl);
+
+    doc.open();
+    doc.write(`<!doctype html>
+<html>
+<head>
+  <meta charset="utf-8" />
+  <title>Bill ${receiptData?.invoiceNumber || ''}</title>
+  ${styleTags}
+  <style id="thermal-exact-page">
+    @page {
+      size: 80mm ${estHeightMm}mm;
+      margin: 0mm;
+    }
+    html, body {
+      width: 80mm !important;
+      max-width: 80mm !important;
+      min-width: 0 !important;
+      height: auto !important;
+      min-height: 0 !important;
+      margin: 0 !important;
+      padding: 0 !important;
+      background: #ffffff !important;
+      color: #000000 !important;
+      overflow: visible !important;
+      -webkit-print-color-adjust: exact !important;
+      print-color-adjust: exact !important;
+    }
+    #techwash-printable-receipt,
+    .thermal-receipt-80 {
+      width: 72mm !important;
+      max-width: 72mm !important;
+      min-width: 72mm !important;
+      margin: 0 auto !important;
+      padding: 1mm 0.5mm 2mm 0.5mm !important;
+      border: none !important;
+      box-shadow: none !important;
+      border-radius: 0 !important;
+      background: #ffffff !important;
+      color: #000000 !important;
+      page-break-inside: auto !important;
+      break-inside: auto !important;
+    }
+    #techwash-printable-receipt * {
+      color: #000000 !important;
+      border-color: #000000 !important;
+      background-color: transparent !important;
+    }
+    #techwash-printable-receipt img {
+      background-color: #ffffff !important;
+      filter: grayscale(100%) contrast(180%) !important;
+    }
+  </style>
+</head>
+<body class="has-open-receipt-modal thermal-80-print">
+  ${receiptCloneHtml}
+</body>
+</html>`);
+    doc.close();
+
+    const triggerIframePrint = () => {
+      try {
+        const innerReceipt = doc.getElementById('techwash-printable-receipt');
+        const exactHeightMm = getThermalHeightMm(innerReceipt || doc.body);
+        const pageStyle = doc.getElementById('thermal-exact-page');
+        if (pageStyle) {
+          pageStyle.textContent = pageStyle.textContent.replace(
+            /size:\s*80mm\s+[\d.]+mm;/,
+            `size: 80mm ${exactHeightMm}mm;`
+          );
+        }
+        iframe.contentWindow?.focus();
+        iframe.contentWindow?.print();
+      } catch (err) {
+        window.print();
+      } finally {
+        setTimeout(() => {
+          const stale = document.getElementById('techwash-thermal-print-frame');
+          if (stale) stale.remove();
+        }, 1500);
+      }
+    };
+
+    // Wait briefly for logo & QR images to finish loading inside the iframe
+    const imgs = Array.from(doc.images || []);
+    if (imgs.length === 0) {
+      setTimeout(triggerIframePrint, 120);
+      return;
+    }
+
+    let settled = false;
+    const finishOnce = () => {
+      if (settled) return;
+      settled = true;
+      setTimeout(triggerIframePrint, 80);
+    };
+
+    let remaining = imgs.length;
+    imgs.forEach((img) => {
+      if (img.complete) {
+        remaining -= 1;
+        if (remaining <= 0) finishOnce();
+      } else {
+        img.addEventListener('load', () => {
+          remaining -= 1;
+          if (remaining <= 0) finishOnce();
+        });
+        img.addEventListener('error', () => {
+          remaining -= 1;
+          if (remaining <= 0) finishOnce();
+        });
+      }
+    });
+    // Safety fallback timeout so printing never hangs if an image fails/slows
+    setTimeout(finishOnce, 1200);
+  };
+
+  // Dynamically set @page size for 80mm thermal roll printing (for Ctrl+P too)
+  useEffect(() => {
+    const styleId = 'techwash-dynamic-page-size';
     const isThermalActive = isOpen && previewMode === 'THERMAL_80';
 
     if (isThermalActive) {
       document.body.classList.add('thermal-80-print');
-      if (!styleEl) {
-        styleEl = document.createElement('style');
-        styleEl.id = styleId;
-        document.head.appendChild(styleEl);
-      }
-      styleEl.textContent = '@page { size: 80mm auto; margin: 0mm !important; }';
-    } else {
-      document.body.classList.remove('thermal-80-print');
-      if (styleEl) styleEl.remove();
+      applyThermalPageSize();
+      const t1 = setTimeout(applyThermalPageSize, 120);
+      const t2 = setTimeout(applyThermalPageSize, 500);
+      window.addEventListener('beforeprint', applyThermalPageSize);
+
+      return () => {
+        clearTimeout(t1);
+        clearTimeout(t2);
+        window.removeEventListener('beforeprint', applyThermalPageSize);
+        document.body.classList.remove('thermal-80-print');
+        const existing = document.getElementById(styleId);
+        if (existing) existing.remove();
+      };
     }
 
-    return () => {
-      document.body.classList.remove('thermal-80-print');
-      const existing = document.getElementById(styleId);
-      if (existing) existing.remove();
-    };
-  }, [isOpen, previewMode]);
+    document.body.classList.remove('thermal-80-print');
+    const existing = document.getElementById(styleId);
+    if (existing) existing.remove();
+    return undefined;
+  }, [isOpen, previewMode, receiptData, config]);
 
   useEffect(() => {
     if (order && isOpen) {
@@ -97,16 +287,14 @@ export const ReceiptModal = ({
   if (!isOpen || !order || !receiptData || !config) return null;
 
   const handlePrint = () => {
-    if (previewMode === 'MOBILE') {
-      setPreviewMode(defaultPreviewMode);
-      setTimeout(() => {
-        window.print();
-      }, 100);
+    if (previewMode === 'THERMAL_80') {
+      applyThermalPageSize();
+      printThermalInIsolatedIframe();
       return;
     }
     setTimeout(() => {
       window.print();
-    }, 50);
+    }, 80);
   };
 
   const handleSendWhatsAppInvoice = async () => {
@@ -180,42 +368,37 @@ export const ReceiptModal = ({
           {/* Right Action Buttons */}
           <div className="flex items-center flex-wrap gap-2">
             
-            {/* View Mode Toggle */}
-            <div className="flex items-center bg-slate-100 p-1 rounded-xl border border-slate-200 text-xs">
-              <button
-                type="button"
-                onClick={() => setPreviewMode('THERMAL_80')}
-                className={`px-3 py-1 rounded-lg font-bold transition-all cursor-pointer ${
-                  previewMode === 'THERMAL_80'
-                    ? 'bg-white text-navy-800 shadow-sm'
-                    : 'text-slate-500 hover:text-slate-800'
-                }`}
-              >
-                80mm Bill
-              </button>
-              <button
-                type="button"
-                onClick={() => setPreviewMode('A4')}
-                className={`px-3 py-1 rounded-lg font-bold transition-all cursor-pointer ${
-                  previewMode === 'A4'
-                    ? 'bg-white text-navy-800 shadow-sm'
-                    : 'text-slate-500 hover:text-slate-800'
-                }`}
-              >
-                A4 Sheet
-              </button>
-              <button
-                type="button"
-                onClick={() => setPreviewMode('MOBILE')}
-                className={`px-3 py-1 rounded-lg font-bold transition-all cursor-pointer ${
-                  previewMode === 'MOBILE'
-                    ? 'bg-white text-navy-800 shadow-sm'
-                    : 'text-slate-500 hover:text-slate-800'
-                }`}
-              >
-                Mobile
-              </button>
-            </div>
+            {/* Format Indicator (Strictly 80mm Thermal for Billing; A4 only on public web invoice) */}
+            {defaultPreviewMode === 'A4' ? (
+              <div className="flex items-center bg-slate-100 p-1 rounded-xl border border-slate-200 text-xs">
+                <button
+                  type="button"
+                  onClick={() => setPreviewMode('A4')}
+                  className={`px-3 py-1 rounded-lg font-bold transition-all cursor-pointer ${
+                    previewMode === 'A4'
+                      ? 'bg-white text-navy-800 shadow-sm'
+                      : 'text-slate-500 hover:text-slate-800'
+                  }`}
+                >
+                  A4 Sheet
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setPreviewMode('THERMAL_80')}
+                  className={`px-3 py-1 rounded-lg font-bold transition-all cursor-pointer ${
+                    previewMode === 'THERMAL_80'
+                      ? 'bg-white text-navy-800 shadow-sm'
+                      : 'text-slate-500 hover:text-slate-800'
+                  }`}
+                >
+                  80mm Bill
+                </button>
+              </div>
+            ) : (
+              <div className="px-3 py-1.5 rounded-xl bg-slate-900 text-white text-[11px] font-bold tracking-wide">
+                80mm Roll • DCode DC3R1
+              </div>
+            )}
 
             {/* Direct WhatsApp Share Bar */}
             <div className="flex items-center gap-1.5 bg-emerald-50 p-1 rounded-xl border border-emerald-300">

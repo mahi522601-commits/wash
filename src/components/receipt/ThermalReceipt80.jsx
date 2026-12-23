@@ -3,9 +3,8 @@ import { formatCurrency, computeServiceBreakdown } from '../../utils/formatters'
 import { generateQrImageUrl } from '../../utils/qrCode';
 
 /**
- * 80mm Thermal Roll Receipt (72mm effective printable width)
- * Designed for monochrome thermal printers such as DCode DC381, Epson TM-T82, etc.
- * Uses pure black text, dashed dividers, and tabular numbers for crisp, zero-clipping output.
+ * 80mm Thermal Roll Receipt (72mm effective print width — DCode DC3R1 / 576 dots @ 203 DPI)
+ * Ultra-compact, pure black-on-white layout with zero wasted paper space.
  */
 export const ThermalReceipt80 = ({
   receiptData,
@@ -67,7 +66,7 @@ export const ThermalReceipt80 = ({
     : `UNPAID (DUE ${formatCurrency(receiptData.totalAmount || receiptData.balanceAmount || 0)})`;
 
   const paymentModeText = isSplitPayment
-    ? 'Split (Cash + UPI)'
+    ? 'Split (Cash+UPI)'
     : paymentMethod === 'SPLIT'
     ? 'Split Payment'
     : String(paymentMethod || 'CASH').replace(/_/g, ' ');
@@ -86,127 +85,114 @@ export const ThermalReceipt80 = ({
   return (
     <div
       id="techwash-printable-receipt"
-      className={`techwash-receipt-sheet thermal-receipt-80 bg-white text-black font-sans antialiased w-[80mm] max-w-full mx-auto px-[4mm] py-[3mm] pb-[7mm] border border-slate-300 shadow-xl rounded-sm text-[10.5px] leading-[1.3] print:w-[72mm] print:max-w-[72mm] print:mx-auto print:px-[1mm] print:py-[1mm] print:pb-[6mm] print:border-none print:shadow-none print:rounded-none ${className}`}
+      className={`techwash-receipt-sheet thermal-receipt-80 bg-white text-black font-sans antialiased w-[76mm] max-w-full mx-auto px-[2mm] py-[1.5mm] pb-[2.5mm] border border-slate-300 shadow-lg rounded-sm text-[10px] leading-[1.2] print:w-[72mm] print:max-w-[72mm] print:mx-auto print:px-[0.5mm] print:py-[1mm] print:pb-[2mm] print:border-none print:shadow-none print:rounded-none ${className}`}
       style={{ color: '#000000', backgroundColor: '#ffffff' }}
     >
-      {/* 1. HEADER: BRAND & BRANCH */}
-      <div className="text-center pb-1.5 border-b border-dashed border-black">
-        <div className="flex justify-center mb-1">
+      {/* 1. HEADER: COMPACT BRAND & BRANCH */}
+      <div className="text-center pb-1 border-b border-dashed border-black">
+        <div className="flex justify-center mb-0.5">
           <img
             src="/techwashlogo.webp"
             alt="Tech Wash"
-            className="w-11 h-11 object-contain grayscale contrast-200"
+            className="w-8 h-8 object-contain grayscale contrast-200"
             onError={(e) => {
               e.target.style.display = 'none';
             }}
           />
         </div>
-        <h1 className="text-[14px] font-black uppercase tracking-tight leading-tight text-black">
+        <h1 className="text-[13px] font-black uppercase tracking-tight leading-none text-black">
           {config.businessName || 'TECH WASH'}
         </h1>
         {receiptData.storeBranch && (
-          <p className="text-[9.5px] font-bold uppercase leading-tight mt-0.5 text-black">
+          <p className="text-[8.5px] font-bold uppercase leading-tight mt-0.5 text-black">
             {receiptData.storeBranch}
           </p>
         )}
-        <p className="text-[8.5px] leading-tight mt-0.5 text-black break-words">
+        <p className="text-[8px] leading-[1.15] mt-0.5 text-black break-words">
           {receiptData.storeAddress ||
             config.address ||
-            'Shaikpet Main Rd, Sri Ram Nagar Colony, Manikonda, Hyderabad - 500089'}
+            'Shaikpet Main Rd, Manikonda, Hyderabad - 500089'}
         </p>
-        <p className="text-[9px] font-bold mt-0.5 text-black">
+        <p className="text-[8.5px] font-bold mt-0.5 text-black leading-none">
           Ph: {receiptData.storePhone || config.phone || '+91 90008 13444'}
+          {config.website ? ` | ${config.website.replace(/^https?:\/\//, '')}` : ''}
         </p>
-        {config.website && (
-          <p className="text-[8px] text-black leading-tight">
-            {config.website.replace(/^https?:\/\//, '')}
-          </p>
-        )}
       </div>
 
       {/* 2. TITLE BAR */}
-      <div className="text-center py-1 border-b border-dashed border-black">
-        <div className="text-[10.5px] font-black uppercase tracking-wider text-black">
-          *** OFFICIAL BILL / RECEIPT ***
+      <div className="text-center py-0.5 border-b border-dashed border-black">
+        <div className="text-[9.5px] font-black uppercase tracking-wide text-black leading-tight">
+          OFFICIAL BILL / RECEIPT
         </div>
       </div>
 
       {/* 3. BILL & ORDER META */}
-      <div className="py-1.5 border-b border-dashed border-black text-[9.5px] space-y-0.5">
-        <div className="flex justify-between gap-2">
+      <div className="py-1 border-b border-dashed border-black text-[9px] space-y-[1px] leading-[1.2]">
+        <div className="flex justify-between gap-1">
           <span className="font-semibold">Bill No:</span>
           <span className="font-mono font-black text-right">{invoiceNumber}</span>
         </div>
         {orderNumber && orderNumber !== invoiceNumber && (
-          <div className="flex justify-between gap-2">
+          <div className="flex justify-between gap-1">
             <span className="font-semibold">Order ID:</span>
             <span className="font-mono font-bold text-right">{orderNumber}</span>
           </div>
         )}
-        <div className="flex justify-between gap-2">
+        <div className="flex justify-between gap-1">
           <span className="font-semibold">Date:</span>
           <span className="text-right font-medium">
             {receiptGeneratedDate || invoiceDate}
           </span>
         </div>
-        <div className="flex justify-between gap-2">
+        <div className="flex justify-between gap-1">
           <span className="font-semibold">Status:</span>
           <span className="font-bold uppercase text-right">
             {customerStage ? customerStage.replace(/_/g, ' ') : 'CONFIRMED'}
+            {receiptData.terminalCode ? ` | ${receiptData.terminalCode}` : ''}
           </span>
         </div>
-        {receiptData.terminalCode && (
-          <div className="flex justify-between gap-2">
-            <span className="font-semibold">POS:</span>
-            <span className="font-mono font-bold text-right">
-              {receiptData.terminalCode}
-            </span>
-          </div>
-        )}
       </div>
 
       {/* 4. CUSTOMER & SCHEDULE */}
-      <div className="py-1.5 border-b border-dashed border-black text-[9.5px] space-y-0.5">
-        <div className="text-[9px] font-black uppercase tracking-wide">
-          Customer: {(customer.name || 'VALUED CUSTOMER').toUpperCase()}
-        </div>
-        <div className="flex justify-between gap-2">
-          <span className="font-semibold">Phone:</span>
-          <span className="font-mono font-bold">{customer.phone || 'N/A'}</span>
+      <div className="py-1 border-b border-dashed border-black text-[9px] space-y-[1px] leading-[1.2]">
+        <div className="flex justify-between gap-1">
+          <span className="font-black uppercase truncate">
+            {(customer.name || 'VALUED CUSTOMER').toUpperCase()}
+          </span>
+          <span className="font-mono font-bold whitespace-nowrap">
+            {customer.phone || 'N/A'}
+          </span>
         </div>
         {customer.address && (
-          <div className="text-[8.5px] leading-tight break-words">
-            <span className="font-semibold">Addr: </span>
+          <div className="text-[8px] leading-[1.15] break-words">
             {customer.address}
           </div>
         )}
-        <div className="pt-0.5 mt-0.5 border-t border-dotted border-black/50 space-y-0.5">
-          <div className="flex justify-between gap-2">
-            <span className="font-semibold">Pickup:</span>
-            <span className="text-right">
-              {schedule.pickupDate || 'Today'}
-              {schedule.pickupSlot ? ` (${schedule.pickupSlot})` : ''}
-            </span>
-          </div>
-          <div className="flex justify-between gap-2">
-            <span className="font-bold">Delivery:</span>
-            <span className="font-black text-right">
-              {deliveryDateLabel}
-              {deliverySlotLabel ? ` (${deliverySlotLabel})` : ''}
-            </span>
-          </div>
+        <div className="flex justify-between gap-1 text-[8.5px]">
+          <span className="font-semibold">Pickup:</span>
+          <span className="text-right">
+            {schedule.pickupDate || 'Today'}
+            {schedule.pickupSlot ? ` (${schedule.pickupSlot})` : ''}
+          </span>
+        </div>
+        <div className="flex justify-between gap-1 text-[8.5px]">
+          <span className="font-bold">Delivery:</span>
+          <span className="font-black text-right">
+            {deliveryDateLabel}
+            {deliverySlotLabel ? ` (${deliverySlotLabel})` : ''}
+          </span>
         </div>
       </div>
 
       {/* 5. ITEMS TABLE */}
-      <div className="py-1.5 border-b border-dashed border-black">
-        <table className="w-full border-collapse text-[9px] text-black">
+      <div className="py-1 border-b border-dashed border-black">
+        <table className="w-full border-collapse text-[8.5px] text-black leading-[1.2]">
           <thead>
-            <tr className="border-b border-black text-[8.5px] font-black uppercase">
-              <th className="text-left pb-1 pr-1 align-bottom">Item</th>
-              <th className="text-center pb-1 px-1 w-[8mm] align-bottom">Qty</th>
-              <th className="text-right pb-1 px-1 w-[12mm] align-bottom">Rate</th>
-              <th className="text-right pb-1 pl-1 w-[14mm] align-bottom">Amt</th>
+            <tr className="border-b border-black text-[8px] font-black uppercase">
+              <th className="text-left pb-0.5 pr-1 align-bottom">Item</th>
+              <th className="text-center pb-0.5 px-0.5 w-[7mm] align-bottom">Qty</th>
+              <th className="text-right pb-0.5 px-0.5 w-[11mm] align-bottom">Rate</th>
+              <th className="text-right pb-0.5 pl-0.5 w-[13mm] align-bottom">Amt</th>
             </tr>
           </thead>
           <tbody>
@@ -232,13 +218,13 @@ export const ThermalReceipt80 = ({
                   key={item.id || idx}
                   className="border-b border-dotted border-black/40 last:border-b-0"
                 >
-                  <td className="py-1 pr-1 align-top break-words">
-                    <div className="font-bold text-[9.5px] leading-tight">
+                  <td className="py-[2px] pr-1 align-top break-words">
+                    <div className="font-bold text-[9px] leading-tight">
                       {itemSubServiceName}
                     </div>
                     {showServiceLabel && (
-                      <div className="text-[7.5px] uppercase font-semibold leading-tight">
-                        [{itemServiceName}]
+                      <div className="text-[7.5px] uppercase font-semibold leading-none">
+                        {itemServiceName}
                       </div>
                     )}
                     {(item.weightKg > 0 || item.dimensions) && (
@@ -249,17 +235,17 @@ export const ThermalReceipt80 = ({
                       </div>
                     )}
                   </td>
-                  <td className="py-1 px-1 text-center align-top font-mono font-bold tabular-nums">
+                  <td className="py-[2px] px-0.5 text-center align-top font-mono font-bold tabular-nums">
                     {item.quantity || 1}
                   </td>
-                  <td className="py-1 px-1 text-right align-top font-mono tabular-nums whitespace-nowrap">
+                  <td className="py-[2px] px-0.5 text-right align-top font-mono tabular-nums whitespace-nowrap">
                     {isZeroLine
                       ? hasWeightBatch
                         ? 'Incl.'
                         : '₹0'
                       : formatCurrency(unitPriceVal)}
                   </td>
-                  <td className="py-1 pl-1 text-right align-top font-mono font-bold tabular-nums whitespace-nowrap">
+                  <td className="py-[2px] pl-0.5 text-right align-top font-mono font-bold tabular-nums whitespace-nowrap">
                     {isZeroLine ? '₹0' : formatCurrency(lineTotalVal)}
                   </td>
                 </tr>
@@ -269,17 +255,17 @@ export const ThermalReceipt80 = ({
         </table>
 
         {/* Compact Services / Piece Count Summary */}
-        <div className="mt-1.5 pt-1 border-t border-dotted border-black/60 text-[8.5px] space-y-0.5">
+        <div className="mt-1 pt-0.5 border-t border-dotted border-black/60 text-[8px] leading-[1.2] space-y-[1px]">
           {serviceBreakdown &&
             serviceBreakdown.map((sb, i) => (
-              <div key={i} className="flex justify-between gap-2">
+              <div key={i} className="flex justify-between gap-1">
                 <span className="truncate">{sb.serviceName}:</span>
                 <span className="font-mono font-bold whitespace-nowrap">
                   {sb.count} Pcs{sb.weightKg > 0 ? ` (${sb.weightKg} Kg)` : ''}
                 </span>
               </div>
             ))}
-          <div className="flex justify-between font-black text-[9px] pt-0.5">
+          <div className="flex justify-between font-black text-[8.5px]">
             <span>TOTAL PIECES:</span>
             <span className="font-mono">{totalGarmentsPieces} Pcs</span>
           </div>
@@ -287,7 +273,7 @@ export const ThermalReceipt80 = ({
       </div>
 
       {/* 6. TOTALS */}
-      <div className="py-1.5 border-b border-dashed border-black text-[9.5px] space-y-0.5">
+      <div className="py-1 border-b border-dashed border-black text-[9px] leading-[1.2] space-y-[1px]">
         <div className="flex justify-between">
           <span>Subtotal:</span>
           <span className="font-mono font-semibold tabular-nums">
@@ -307,7 +293,7 @@ export const ThermalReceipt80 = ({
         {priceSnapshot?.deliveryFee > 0 && (
           <div className="flex justify-between gap-1">
             <span>
-              Delivery Fee
+              Delivery
               {priceSnapshot.distanceKm ? ` (${priceSnapshot.distanceKm}km)` : ''}:
             </span>
             <span className="font-mono font-semibold tabular-nums whitespace-nowrap">
@@ -316,7 +302,7 @@ export const ThermalReceipt80 = ({
           </div>
         )}
 
-        <div className="my-1 py-1 border-y-2 border-black flex justify-between items-center text-[13px] font-black">
+        <div className="my-0.5 py-0.5 border-y-2 border-black flex justify-between items-center text-[12px] font-black leading-tight">
           <span>GRAND TOTAL</span>
           <span className="font-mono tabular-nums">
             {formatCurrency(grandTotal)}
@@ -331,7 +317,7 @@ export const ThermalReceipt80 = ({
         </div>
 
         {isSplitPayment && (
-          <div className="pl-2 text-[8.5px] space-y-0.5">
+          <div className="pl-2 text-[8px] space-y-[1px]">
             <div className="flex justify-between">
               <span>• Cash:</span>
               <span className="font-mono tabular-nums">
@@ -347,36 +333,27 @@ export const ThermalReceipt80 = ({
           </div>
         )}
 
-        <div className="flex justify-between font-black text-[10px]">
+        <div className="flex justify-between font-black text-[9.5px]">
           <span>Balance Due:</span>
           <span className="font-mono tabular-nums">
             {balanceDue > 0 ? formatCurrency(balanceDue) : '₹0 (CLEARED)'}
           </span>
         </div>
 
-        <div className="pt-1 mt-1 border-t border-dotted border-black/50 text-[8.5px] space-y-0.5">
-          <div className="flex justify-between gap-1">
-            <span className="font-semibold">Payment:</span>
-            <span className="font-black uppercase text-right">{statusText}</span>
-          </div>
-          <div className="flex justify-between gap-1">
-            <span className="font-semibold">Mode:</span>
-            <span className="font-bold uppercase text-right">
-              {paymentModeText}
-            </span>
-          </div>
-          {paymentId && (
-            <div className="flex justify-between gap-1">
-              <span className="font-semibold">Ref:</span>
-              <span className="font-mono text-right break-all">{paymentId}</span>
-            </div>
-          )}
+        <div className="pt-0.5 mt-0.5 border-t border-dotted border-black/50 flex justify-between gap-1 text-[8px]">
+          <span className="font-black uppercase">{statusText}</span>
+          <span className="font-bold uppercase text-right">{paymentModeText}</span>
         </div>
+        {paymentId && (
+          <div className="text-[7.5px] font-mono break-all leading-tight">
+            Ref: {paymentId}
+          </div>
+        )}
       </div>
 
       {/* 7. NOTES (OPTIONAL) */}
       {(schedule.instructions || (includeInternalNotes && internalNotes)) && (
-        <div className="py-1.5 border-b border-dashed border-black text-[8.5px] space-y-0.5 break-words">
+        <div className="py-0.5 border-b border-dashed border-black text-[8px] leading-[1.15] break-words">
           {schedule.instructions && (
             <div>
               <span className="font-black">Note: </span>
@@ -394,30 +371,28 @@ export const ThermalReceipt80 = ({
 
       {/* 8. LIVE TRACKING QR */}
       {config.showTrackingQr !== false && (
-        <div className="py-2 border-b border-dashed border-black text-center">
-          <div className="text-[8.5px] font-black uppercase tracking-wide mb-1">
+        <div className="py-1 border-b border-dashed border-black text-center">
+          <div className="text-[8px] font-black uppercase tracking-wide leading-none mb-0.5">
             Scan to Track Live Status
           </div>
           <img
             src={trackingQrUrl}
             alt="Tracking QR Code"
-            className="w-24 h-24 mx-auto object-contain bg-white"
+            className="w-[20mm] h-[20mm] mx-auto object-contain bg-white"
           />
-          <div className="text-[8px] font-mono font-bold mt-1">{orderNumber}</div>
+          <div className="text-[7.5px] font-mono font-bold leading-none mt-0.5">
+            {orderNumber}
+          </div>
         </div>
       )}
 
-      {/* 9. FOOTER */}
-      <div className="pt-1.5 text-center text-[8.5px] leading-snug space-y-0.5">
+      {/* 9. COMPACT FOOTER */}
+      <div className="pt-1 text-center text-[8px] leading-[1.15] space-y-[1px]">
         <p className="font-bold">
           {config.thankYouMessage ||
-            'Thank you for choosing Tech Wash Laundry Services!'}
+            'Thank you for choosing Tech Wash Laundry!'}
         </p>
-        <p className="text-[8px] break-words">
-          Queries: {receiptData.storePhone || config.phone || '+91 90008 13444'}
-          {config.email ? ` • ${config.email}` : ''}
-        </p>
-        <p className="text-[7.5px] pt-1 font-bold tracking-wider uppercase">
+        <p className="text-[7.5px] font-bold tracking-wider uppercase">
           *** THANK YOU, VISIT AGAIN ***
         </p>
       </div>
