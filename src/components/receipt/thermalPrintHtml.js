@@ -435,3 +435,120 @@ export const buildThermalReceiptPrintHtml = (
 </body>
 </html>`;
 };
+
+const computeHeightMm = (el, fallback = 150) => {
+  if (!el) return fallback;
+  const px = Math.max(el.scrollHeight || 0, el.getBoundingClientRect?.().height || 0);
+  if (px > 0) {
+    // Exact px (96dpi) -> mm, plus minimal 3mm cutter clearance (no wasted paper!)
+    return Math.max(70, Math.ceil((px * 25.4) / 96) + 3);
+  }
+  return fallback;
+};
+
+/**
+ * Prints an 80mm thermal receipt directly from an isolated hidden iframe
+ * without opening a blocking modal or leaking any global A4/@media print rules.
+ */
+export const printThermalReceiptDirect = (
+  receiptData,
+  config = {},
+  { includeInternalNotes = false, previewEl = null, onAfterPrint = null } = {}
+) => {
+  if (typeof window === 'undefined' || typeof document === 'undefined' || !receiptData) {
+    return false;
+  }
+
+  const oldFrame = document.getElementById('techwash-thermal-print-frame');
+  if (oldFrame) oldFrame.remove();
+
+  const iframe = document.createElement('iframe');
+  iframe.id = 'techwash-thermal-print-frame';
+  iframe.style.position = 'fixed';
+  iframe.style.left = '-9999px';
+  iframe.style.top = '0';
+  iframe.style.width = '80mm';
+  iframe.style.height = '1px';
+  iframe.style.border = '0';
+  iframe.style.pointerEvents = 'none';
+  document.body.appendChild(iframe);
+
+  const win = iframe.contentWindow;
+  const doc = iframe.contentDocument || win?.document;
+  if (!doc || !win) {
+    iframe.remove();
+    return false;
+  }
+
+  const estHeightMm = computeHeightMm(previewEl, 150);
+  const html = buildThermalReceiptPrintHtml(receiptData, config, {
+    includeInternalNotes,
+    pageHeightMm: estHeightMm,
+  });
+
+  doc.open();
+  doc.write(html);
+  doc.close();
+
+  const triggerIframePrint = () => {
+    try {
+      const innerRoot = doc.getElementById('thermal-receipt-root');
+      const exactHeightMm = computeHeightMm(innerRoot || doc.body, estHeightMm);
+      const pageStyle = doc.getElementById('thermal-exact-page');
+      if (pageStyle) {
+        pageStyle.textContent = pageStyle.textContent.replace(
+          /size:\s*80mm\s+[\d.]+mm;/,
+          `size: 80mm ${exactHeightMm}mm;`
+        );
+      }
+      win.addEventListener(
+        'afterprint',
+        () => {
+          setTimeout(() => {
+            if (iframe.parentNode) iframe.remove();
+          }, 500);
+          if (typeof onAfterPrint === 'function') onAfterPrint();
+        },
+        { once: true }
+      );
+
+      win.focus();
+      win.print();
+    } catch (err) {
+      if (iframe.parentNode) iframe.remove();
+      if (typeof onAfterPrint === 'function') onAfterPrint(err);
+    }
+  };
+
+  const imgs = Array.from(doc.images || []);
+  if (imgs.length === 0) {
+    setTimeout(triggerIframePrint, 80);
+    return true;
+  }
+
+  let settled = false;
+  const finishOnce = () => {
+    if (settled) return;
+    settled = true;
+    setTimeout(triggerIframePrint, 60);
+  };
+
+  let remaining = imgs.length;
+  imgs.forEach((img) => {
+    if (img.complete) {
+      remaining -= 1;
+      if (remaining <= 0) finishOnce();
+    } else {
+      img.addEventListener('load', () => {
+        remaining -= 1;
+        if (remaining <= 0) finishOnce();
+      });
+      img.addEventListener('error', () => {
+        remaining -= 1;
+        if (remaining <= 0) finishOnce();
+      });
+    }
+  });
+  setTimeout(finishOnce, 1200);
+  return true;
+};

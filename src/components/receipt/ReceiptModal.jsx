@@ -4,7 +4,7 @@ import { receiptService } from '../../services/receiptService';
 import { whatsappNotificationService } from '../../services/whatsappNotificationService';
 import { generateInvoicePDFBlob } from '../../services/pdfInvoiceGenerator';
 import { PrintReceipt } from './PrintReceipt';
-import { buildThermalReceiptPrintHtml } from './thermalPrintHtml';
+import { printThermalReceiptDirect } from './thermalPrintHtml';
 import { Button } from '../ui/Button';
 import { Badge } from '../ui/Badge';
 import { Input } from '../ui/Input';
@@ -84,98 +84,16 @@ export const ReceiptModal = ({
     styleEl.textContent = `@page { size: 80mm ${heightMm}mm; margin: 0mm; }`;
   };
 
-  // Dedicated 100% standalone thermal print iframe (ZERO app stylesheet copy — never blank, never A4!)
+  // Dedicated 100% standalone thermal print iframe (shared helper)
   const printThermalInIsolatedIframe = () => {
-    const oldFrame = document.getElementById('techwash-thermal-print-frame');
-    if (oldFrame) oldFrame.remove();
-
-    const iframe = document.createElement('iframe');
-    iframe.id = 'techwash-thermal-print-frame';
-    iframe.style.position = 'fixed';
-    iframe.style.left = '-9999px';
-    iframe.style.top = '0';
-    iframe.style.width = '80mm';
-    iframe.style.height = '1px';
-    iframe.style.border = '0';
-    iframe.style.pointerEvents = 'none';
-    document.body.appendChild(iframe);
-
-    const win = iframe.contentWindow;
-    const doc = iframe.contentDocument || win?.document;
-    if (!doc || !win) {
-      iframe.remove();
-      window.print();
-      return;
-    }
-
     const previewEl = document.getElementById('techwash-printable-receipt');
-    const estHeightMm = getThermalHeightMm(previewEl);
-
-    const html = buildThermalReceiptPrintHtml(receiptData, config, {
+    const started = printThermalReceiptDirect(receiptData, config, {
       includeInternalNotes,
-      pageHeightMm: estHeightMm,
+      previewEl,
     });
-
-    doc.open();
-    doc.write(html);
-    doc.close();
-
-    const triggerIframePrint = () => {
-      try {
-        const innerRoot = doc.getElementById('thermal-receipt-root');
-        const exactHeightMm = getThermalHeightMm(innerRoot || doc.body);
-        const pageStyle = doc.getElementById('thermal-exact-page');
-        if (pageStyle) {
-          pageStyle.textContent = pageStyle.textContent.replace(
-            /size:\s*80mm\s+[\d.]+mm;/,
-            `size: 80mm ${exactHeightMm}mm;`
-          );
-        }
-        // Keep iframe alive until afterprint finishes (Edge/Chrome need DOM alive during preview!)
-        win.addEventListener('afterprint', () => {
-          setTimeout(() => {
-            if (iframe.parentNode) iframe.remove();
-          }, 500);
-        }, { once: true });
-
-        win.focus();
-        win.print();
-      } catch (err) {
-        if (iframe.parentNode) iframe.remove();
-        window.print();
-      }
-    };
-
-    const imgs = Array.from(doc.images || []);
-    if (imgs.length === 0) {
-      setTimeout(triggerIframePrint, 80);
-      return;
+    if (!started) {
+      window.print();
     }
-
-    let settled = false;
-    const finishOnce = () => {
-      if (settled) return;
-      settled = true;
-      setTimeout(triggerIframePrint, 60);
-    };
-
-    let remaining = imgs.length;
-    imgs.forEach((img) => {
-      if (img.complete) {
-        remaining -= 1;
-        if (remaining <= 0) finishOnce();
-      } else {
-        img.addEventListener('load', () => {
-          remaining -= 1;
-          if (remaining <= 0) finishOnce();
-        });
-        img.addEventListener('error', () => {
-          remaining -= 1;
-          if (remaining <= 0) finishOnce();
-        });
-      }
-    });
-    setTimeout(finishOnce, 1200);
   };
 
   // Dynamically set @page size for 80mm thermal roll printing (for Ctrl+P too)

@@ -16,6 +16,8 @@ import { useToast } from '../../context/ToastContext';
 import { SEOHead } from '../../components/seo/SEOHead';
 import { BASE_URL } from '../../data/seoData';
 import { ReceiptModal } from '../../components/receipt/ReceiptModal';
+import { printThermalReceiptDirect } from '../../components/receipt/thermalPrintHtml';
+import { receiptService } from '../../services/receiptService';
 import { FinancialReportModal } from '../../components/reports/FinancialReportModal';
 import { reportService } from '../../services/reportService';
 import { Input } from '../../components/ui/Input';
@@ -1340,7 +1342,16 @@ export const BillingMachinePage = () => {
       success('Invoice Created!', `Bill #${created.orderNumber} (₹${finalGrandTotal}) saved successfully.`);
 
       if (billForm.autoOpenReceipt) {
-        setReceiptOrder(created);
+        // 1-Click Direct 80mm Thermal Print (NO blocking modal popup, NO 2nd click!)
+        receiptService.getReceiptConfig().then((cfg) => {
+          const mapped = receiptService.mapOrderToReceiptData(created, cfg);
+          const started = printThermalReceiptDirect(mapped, cfg, { includeInternalNotes: false });
+          if (!started) {
+            setReceiptOrder(created);
+          }
+        }).catch(() => {
+          setReceiptOrder(created);
+        });
       }
 
       if (billForm.autoSendWhatsApp) {
@@ -3334,7 +3345,7 @@ export const BillingMachinePage = () => {
                       onChange={(e) => setBillForm({ ...billForm, autoOpenReceipt: e.target.checked })}
                       className="rounded text-orange-600 focus:ring-orange-500"
                     />
-                    <span>Auto-open 1-Page Print Receipt</span>
+                    <span>Auto-print 80mm Bill (1-Click)</span>
                   </label>
 
                   <label className="flex items-center gap-1.5 cursor-pointer">
@@ -3347,6 +3358,17 @@ export const BillingMachinePage = () => {
                     <span>📲 Send WhatsApp Bill</span>
                   </label>
                 </div>
+
+                {lastCreatedOrder && (
+                  <button
+                    type="button"
+                    onClick={() => setReceiptOrder(lastCreatedOrder)}
+                    className="w-full py-1.5 px-3 rounded-xl bg-slate-100 hover:bg-slate-200 border border-slate-200 text-slate-700 text-[11px] font-bold flex items-center justify-center gap-1.5 transition-colors cursor-pointer"
+                  >
+                    <Printer className="w-3.5 h-3.5 text-orange-600" />
+                    <span>View / Reprint Last Bill #{lastCreatedOrder.orderNumber}</span>
+                  </button>
+                )}
               </div>
 
             </div>
