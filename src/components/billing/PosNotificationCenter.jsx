@@ -124,7 +124,7 @@ export const PosNotificationCenter = ({
       const custName = ord.customerName || ord.customer?.name || 'Customer';
       const total = Number(ord.totalAmount || ord.finalPrice || 0);
       const isPaid = ord.paymentStatus === 'PAID';
-      const isOnlinePending = (ord.isOnlineBooking || ord.needsAcceptance) && ord.acceptanceStatus !== 'ACCEPTED';
+      const isOnlinePending = !orderService.isOrderAccepted(ord) && (ord.isOnlineBooking || ord.needsAcceptance) && ord.acceptanceStatus !== 'ACCEPTED';
 
       addNotification({
         type: 'BILL',

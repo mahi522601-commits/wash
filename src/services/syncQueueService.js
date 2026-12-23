@@ -394,6 +394,14 @@ class SyncQueueService {
         finalOrderPayload.paymentHistory = this.mergePaymentHistories(remoteData.paymentHistory, payload.paymentHistory);
         finalOrderPayload.statusTimeline = this.mergeTimelines(remoteData.statusTimeline, payload.statusTimeline);
       }
+
+      // Never let a stale queued CREATE/UPDATE revert an already-accepted order back to PENDING_ACCEPTANCE
+      if (remoteData.acceptanceStatus === 'ACCEPTED' || remoteData.needsAcceptance === false || remoteData.acceptedAt) {
+        finalOrderPayload.needsAcceptance = false;
+        finalOrderPayload.acceptanceStatus = 'ACCEPTED';
+        finalOrderPayload.acceptedAt = finalOrderPayload.acceptedAt || remoteData.acceptedAt || null;
+        finalOrderPayload.acceptedBy = finalOrderPayload.acceptedBy || remoteData.acceptedBy || null;
+      }
     }
 
     finalOrderPayload.syncStatus = 'SYNCED';

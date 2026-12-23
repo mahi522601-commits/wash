@@ -354,19 +354,33 @@ export const pickupRequestService = {
       ...(cancellationReason ? { cancellationReason } : {})
     };
 
-    // If accepted or changed from Pending, silence ringing alarm
+    // If accepted or changed from Pending, silence ringing alarm & mark permanently accepted locally
     if (newStatus !== PICKUP_STATUSES.PENDING) {
       stopOrderRingingAlarm(id);
       stopOrderRingingAlarm(existing.pickupRequestId);
+      try {
+        if (typeof localStorage !== 'undefined') {
+          const raw = localStorage.getItem('techwash_accepted_order_ids');
+          const set = new Set(raw ? JSON.parse(raw) : []);
+          if (id) set.add(String(id).toUpperCase().trim());
+          if (existing.pickupRequestId) set.add(String(existing.pickupRequestId).toUpperCase().trim());
+          localStorage.setItem('techwash_accepted_order_ids', JSON.stringify(Array.from(set).slice(-500)));
+        }
+      } catch (e) {}
     }
 
-    // 1. Update Firestore
+    // 1. Update Firestore (upsert merge on both id & pickupRequestId so stale duplicates can't stick)
     if (isFirebaseConfigured && db) {
+      const targetIds = Array.from(new Set([id, existing.pickupRequestId].filter(Boolean).map(String)));
       try {
-        await updateDoc(doc(db, PICKUP_COLLECTION, id), {
-          ...patch,
-          serverUpdatedAt: serverTimestamp()
-        });
+        await Promise.allSettled(
+          targetIds.map(docId =>
+            setDoc(doc(db, PICKUP_COLLECTION, docId), {
+              ...patch,
+              serverUpdatedAt: serverTimestamp()
+            }, { merge: true })
+          )
+        );
       } catch (err) {
         console.error('Firebase update pickup status error:', err);
       }
@@ -419,9 +433,18 @@ export const pickupRequestService = {
       updatedAt: nowIso
     };
 
-    // Silence pending ringing if active
+    // Silence pending ringing if active & record permanently accepted locally
     stopOrderRingingAlarm(id);
     stopOrderRingingAlarm(existing.pickupRequestId);
+    try {
+      if (typeof localStorage !== 'undefined') {
+        const raw = localStorage.getItem('techwash_accepted_order_ids');
+        const set = new Set(raw ? JSON.parse(raw) : []);
+        if (id) set.add(String(id).toUpperCase().trim());
+        if (existing.pickupRequestId) set.add(String(existing.pickupRequestId).toUpperCase().trim());
+        localStorage.setItem('techwash_accepted_order_ids', JSON.stringify(Array.from(set).slice(-500)));
+      }
+    } catch (e) {}
 
     // 1. Update Firestore
     if (isFirebaseConfigured && db) {
@@ -499,7 +522,7 @@ export const pickupRequestService = {
     const pickupReq = await this.getPickupRequestById(id);
     if (!pickupReq) throw new Error(`Pickup request ${id} not found.`);
 
-    // 1. Prepare POS Order via orderService
+    // 1. Prepare POS Order via orderService (already accepted & converted to POS-2)
     const createdOrder = await orderService.createOrder({
       ...posOrderPayload,
       customer: {
@@ -514,6 +537,8 @@ export const pickupRequestService = {
       counterNumber: '2',
       terminalCode: 'TW-POS-02',
       isWalkIn: false,
+      needsAcceptance: false,
+      acceptanceStatus: 'ACCEPTED',
       pickupRequestId: pickupReq.pickupRequestId,
       notes: `Converted from Doorstep Pickup Request #${pickupReq.pickupRequestId}. ${posOrderPayload.notes || ''}`.trim()
     });
@@ -582,10 +607,23 @@ export const pickupRequestService = {
           const list = snapshot.docs.map(d => ({ id: d.id, ...d.data() }));
           setLocalCachedRequests(list);
 
-          // Check for incoming pending requests to alert internal staff
-          const pendingRequests = list.filter(r => r.status === PICKUP_STATUSES.PENDING);
+          // Check for incoming pending requests to alert internal staff (skip already accepted)
+          let acceptedSet = new Set();
+          try {
+            if (typeof localStorage !== 'undefined') {
+              const raw = localStorage.getItem('techwash_accepted_order_ids');
+              acceptedSet = new Set(raw ? JSON.parse(raw).map(v => String(v).toUpperCase().trim()) : []);
+            }
+          } catch (e) {}
+
+          const pendingRequests = list.filter(r => {
+            if (r.status !== PICKUP_STATUSES.PENDING) return false;
+            const idKey = r.id ? String(r.id).toUpperCase().trim() : '';
+            const reqKey = r.pickupRequestId ? String(r.pickupRequestId).toUpperCase().trim() : '';
+            if ((idKey && acceptedSet.has(idKey)) || (reqKey && acceptedSet.has(reqKey))) return false;
+            return true;
+          });
           if (pendingRequests.length > 0) {
-            // Check if any pending request was created recently
             pendingRequests.forEach(req => {
               startOrderRingingAlarm({
                 id: req.id,
@@ -594,7 +632,8 @@ export const pickupRequestService = {
                 serviceName: req.serviceNames?.join(', ') || 'Doorstep Pickup',
                 totalAmount: 0,
                 terminalId: 'counter-2',
-                isOnlineBooking: true
+                isOnlineBooking: true,
+                isPickupRequest: true
               });
             });
           }

@@ -432,18 +432,22 @@ export const getActiveRingingOrders = () => {
 // Cross-tab and event listener sync: stop ringing as soon as order is accepted anywhere
 if (typeof window !== 'undefined') {
   window.addEventListener('techwash-order-accepted', (e) => {
-    const orderId = e?.detail?.orderId || e?.detail?.order?.id || e?.detail?.orderNumber;
-    if (orderId) {
-      stopOrderRingingAlarm(orderId);
-    }
+    const orderId = e?.detail?.orderId || e?.detail?.order?.id;
+    const orderNumber = e?.detail?.orderNumber || e?.detail?.order?.orderNumber;
+    const localId = e?.detail?.localId || e?.detail?.order?.localId;
+    if (orderId) stopOrderRingingAlarm(orderId);
+    if (orderNumber) stopOrderRingingAlarm(orderNumber);
+    if (localId) stopOrderRingingAlarm(localId);
   });
 
   try {
     if ('BroadcastChannel' in window) {
       const channel = new BroadcastChannel('techwash_orders_channel');
       channel.onmessage = (event) => {
-        if (event.data?.type === 'ORDER_ACCEPTED' && event.data?.orderId) {
-          stopOrderRingingAlarm(event.data.orderId);
+        if (event.data?.type === 'ORDER_ACCEPTED') {
+          if (event.data.orderId) stopOrderRingingAlarm(event.data.orderId);
+          if (event.data.orderNumber) stopOrderRingingAlarm(event.data.orderNumber);
+          if (event.data.localId) stopOrderRingingAlarm(event.data.localId);
         }
       };
     }

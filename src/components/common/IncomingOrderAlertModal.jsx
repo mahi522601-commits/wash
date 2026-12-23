@@ -56,9 +56,23 @@ export const IncomingOrderAlertModal = ({
     };
 
     const handleAccepted = (e) => {
-      const acceptedId = e.detail?.orderId || e.detail?.order?.id;
-      if (acceptedId) {
-        setRingingOrders(prev => prev.filter(o => o.id !== acceptedId && o.orderNumber !== acceptedId));
+      const acceptedIds = [
+        e.detail?.orderId,
+        e.detail?.orderNumber,
+        e.detail?.localId,
+        e.detail?.order?.id,
+        e.detail?.order?.orderNumber,
+        e.detail?.order?.localId,
+      ]
+        .filter(Boolean)
+        .map(v => String(v).toUpperCase().trim());
+
+      if (acceptedIds.length > 0) {
+        const idSet = new Set(acceptedIds);
+        setRingingOrders(prev => prev.filter(o => {
+          const keys = [o.id, o.orderNumber, o.localId].filter(Boolean).map(v => String(v).toUpperCase().trim());
+          return !keys.some(k => idSet.has(k));
+        }));
       }
     };
 
@@ -89,10 +103,16 @@ export const IncomingOrderAlertModal = ({
 
   const handleAccept = async (orderToAccept) => {
     const targetId = orderToAccept.id || orderToAccept.orderNumber;
+    const altId = orderToAccept.orderNumber && orderToAccept.orderNumber !== targetId ? orderToAccept.orderNumber : null;
+    const isPickupReq = Boolean(
+      orderToAccept.isPickupRequest ||
+      String(targetId || '').startsWith('TW-PU-') ||
+      String(orderToAccept.orderNumber || '').startsWith('TW-PU-')
+    );
     setAcceptingId(targetId);
 
     try {
-      if (String(targetId).startsWith('TW-PU-')) {
+      if (isPickupReq) {
         await pickupRequestService.updatePickupRequestStatus(targetId, 'Confirmed', {
           updatedBy: acceptedByRole,
           note: 'Confirmed from Incoming Ringing Alert Banner'
@@ -101,11 +121,13 @@ export const IncomingOrderAlertModal = ({
         await orderService.acceptOrder(targetId, acceptedByRole);
       }
       stopOrderRingingAlarm(targetId);
+      if (altId) stopOrderRingingAlarm(altId);
       success('Request Accepted!', `Booking #${orderToAccept.orderNumber || targetId} accepted. Ringing alarm silenced.`);
     } catch (err) {
       console.error('Failed to accept order:', err);
       // Fallback: stop audio locally anyway
       stopOrderRingingAlarm(targetId);
+      if (altId) stopOrderRingingAlarm(altId);
       error('Accept Failed', err.message || 'Could not update order status.');
     } finally {
       setAcceptingId(null);
@@ -117,7 +139,13 @@ export const IncomingOrderAlertModal = ({
     try {
       for (const ord of ringingOrders) {
         const id = ord.id || ord.orderNumber;
-        if (String(id).startsWith('TW-PU-')) {
+        const altId = ord.orderNumber && ord.orderNumber !== id ? ord.orderNumber : null;
+        const isPickupReq = Boolean(
+          ord.isPickupRequest ||
+          String(id || '').startsWith('TW-PU-') ||
+          String(ord.orderNumber || '').startsWith('TW-PU-')
+        );
+        if (isPickupReq) {
           await pickupRequestService.updatePickupRequestStatus(id, 'Confirmed', {
             updatedBy: acceptedByRole,
             note: 'Confirmed from Incoming Ringing Alert Banner'
@@ -126,6 +154,7 @@ export const IncomingOrderAlertModal = ({
           await orderService.acceptOrder(id, acceptedByRole).catch(() => {});
         }
         stopOrderRingingAlarm(id);
+        if (altId) stopOrderRingingAlarm(altId);
       }
       stopOrderRingingAlarm('ALL');
       success('All Requests Accepted!', `${ringingOrders.length} online requests accepted. Alarm silenced.`);

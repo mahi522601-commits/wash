@@ -65,10 +65,11 @@ export const AdminLayout = () => {
       const orderNum = order?.orderNumber || order?.id || 'New Order';
       const amount = order?.totalAmount || order?.priceSnapshot?.finalTotal;
 
-      // If online booking requiring acceptance, start continuous ringing alarm
-      if (order?.needsAcceptance === true || order?.acceptanceStatus === 'PENDING_ACCEPTANCE') {
+      // If online booking requiring acceptance (and not already accepted), start continuous ringing alarm
+      const isAlreadyAccepted = orderService.isOrderAccepted(order);
+      if (!isAlreadyAccepted && (order?.needsAcceptance === true || order?.acceptanceStatus === 'PENDING_ACCEPTANCE')) {
         startOrderRingingAlarm(order);
-      } else {
+      } else if (!isAlreadyAccepted) {
         // Regular staff / offline walk-in single chime
         playOrderPlacedSound(false, {
           title: `🧾 New Bill #${orderNum} Generated`,

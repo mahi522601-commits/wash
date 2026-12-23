@@ -180,16 +180,94 @@ export const getTodayTomorrowDates = () => {
 
 const ORDERS_STORAGE_KEY = 'techwash_orders_store';
 const ORDER_SEQ_KEY = 'techwash_order_sequence_counter';
+const ACCEPTED_ORDER_IDS_KEY = 'techwash_accepted_order_ids';
+
+const getAcceptedOrderIdSet = () => {
+  try {
+    if (typeof localStorage === 'undefined') return new Set();
+    const raw = localStorage.getItem(ACCEPTED_ORDER_IDS_KEY);
+    const arr = raw ? JSON.parse(raw) : [];
+    return new Set(Array.isArray(arr) ? arr.map(v => String(v).toUpperCase().trim()).filter(Boolean) : []);
+  } catch (e) {
+    return new Set();
+  }
+};
+
+export const markOrderIdsAccepted = (...ids) => {
+  try {
+    if (typeof localStorage === 'undefined') return;
+    const set = getAcceptedOrderIdSet();
+    ids.forEach(id => {
+      if (id !== undefined && id !== null && String(id).trim() !== '') {
+        set.add(String(id).toUpperCase().trim());
+      }
+    });
+    // Keep last 500 accepted IDs to prevent unbounded localStorage growth
+    const trimmed = Array.from(set).slice(-500);
+    localStorage.setItem(ACCEPTED_ORDER_IDS_KEY, JSON.stringify(trimmed));
+  } catch (e) {}
+};
+
+const getAllOrderDocIds = (order) => {
+  if (!order) return [];
+  const raw = [order.id, order.orderNumber, order.localId, order.bookingId];
+  const unique = new Set();
+  raw.forEach(v => {
+    if (v !== undefined && v !== null && String(v).trim() !== '') {
+      unique.add(String(v).trim());
+    }
+  });
+  return Array.from(unique);
+};
+
+export const isOrderAcceptedState = (order) => {
+  if (!order) return false;
+  if (
+    order.acceptanceStatus === 'ACCEPTED' ||
+    order.needsAcceptance === false ||
+    Boolean(order.acceptedAt)
+  ) {
+    return true;
+  }
+  const acceptedSet = getAcceptedOrderIdSet();
+  return getAllOrderDocIds(order).some(id => acceptedSet.has(String(id).toUpperCase().trim()));
+};
+
+const mergeOrderDocs = (existing, incoming) => {
+  if (!existing) return incoming;
+  if (!incoming) return existing;
+
+  const existingTime = new Date(existing.updatedAt || existing.createdAt || 0).getTime();
+  const incomingTime = new Date(incoming.updatedAt || incoming.createdAt || 0).getTime();
+  const merged = incomingTime >= existingTime
+    ? { ...existing, ...incoming }
+    : { ...incoming, ...existing };
+
+  // Never allow a stale PENDING_ACCEPTANCE duplicate to overwrite an already ACCEPTED order
+  const existingAccepted = existing.acceptanceStatus === 'ACCEPTED' || existing.needsAcceptance === false || Boolean(existing.acceptedAt);
+  const incomingAccepted = incoming.acceptanceStatus === 'ACCEPTED' || incoming.needsAcceptance === false || Boolean(incoming.acceptedAt);
+  if (existingAccepted || incomingAccepted) {
+    const acceptedSource = incomingAccepted && (!existingAccepted || incomingTime >= existingTime) ? incoming : existing;
+    merged.needsAcceptance = false;
+    merged.acceptanceStatus = 'ACCEPTED';
+    merged.acceptedAt = merged.acceptedAt || acceptedSource.acceptedAt || null;
+    merged.acceptedBy = merged.acceptedBy || acceptedSource.acceptedBy || null;
+  }
+
+  return merged;
+};
 
 export const getOrderBranchKey = (order) => {
   if (!order) return 'counter-1';
 
-  // 1. Online Website Bookings route exclusively to POS 2 (Branch 1 - Tolichowki) & Admin
+  // 1. All Online / Incoming Orders route exclusively to POS 2 (Branch 1 - Tolichowki) & Admin
   if (
     order.isOnlineBooking === true || 
     order.orderSource === 'ONLINE_WEBSITE' || 
     order.channel === 'ONLINE_WEBSITE' || 
-    order.channel === 'ONLINE'
+    order.channel === 'ONLINE' ||
+    order.needsAcceptance === true ||
+    order.acceptanceStatus === 'PENDING_ACCEPTANCE'
   ) {
     return 'counter-2';
   }
@@ -346,23 +424,22 @@ export const orderService = {
    */
   async createOrder(orderPayload) {
     // 1. Generate Deterministic Local ID (POS01-YYYYMMDD-XXXXXX / POS02 / POS03)
+    const isExplicitOfflinePos = orderPayload.orderSource === 'OFFLINE_POS' || orderPayload.isWalkIn === true;
     const isOnline = Boolean(
       orderPayload.isOnlineBooking || 
       orderPayload.orderSource === 'ONLINE_WEBSITE' || 
-      orderPayload.channel === 'ONLINE_WEBSITE'
+      orderPayload.channel === 'ONLINE_WEBSITE' ||
+      orderPayload.channel === 'ONLINE' ||
+      (!isExplicitOfflinePos && !orderPayload.terminalId && !orderPayload.terminalCode && !orderPayload.counterNumber)
     );
-    let activeTerminalId = orderPayload.terminalId;
+    let activeTerminalId = isOnline ? 'counter-2' : orderPayload.terminalId;
     if (!activeTerminalId) {
-      if (isOnline) {
-        activeTerminalId = 'counter-2';
-      } else {
-        const cNum = String(orderPayload.counterNumber || orderPayload.customer?.counterNumber || '').trim();
-        if (cNum === '2' || cNum === 'counter-2') activeTerminalId = 'counter-2';
-        else if (cNum === '3' || cNum === 'counter-3') activeTerminalId = 'counter-3';
-        else if (cNum === '1' || cNum === 'counter-1') activeTerminalId = 'counter-1';
-        else if (typeof localStorage !== 'undefined') {
-          activeTerminalId = localStorage.getItem('techwash_active_device_terminal') || localStorage.getItem('techwash_terminal_id');
-        }
+      const cNum = String(orderPayload.counterNumber || orderPayload.customer?.counterNumber || '').trim();
+      if (cNum === '2' || cNum === 'counter-2') activeTerminalId = 'counter-2';
+      else if (cNum === '3' || cNum === 'counter-3') activeTerminalId = 'counter-3';
+      else if (cNum === '1' || cNum === 'counter-1') activeTerminalId = 'counter-1';
+      else if (typeof localStorage !== 'undefined') {
+        activeTerminalId = localStorage.getItem('techwash_active_device_terminal') || localStorage.getItem('techwash_terminal_id');
       }
     }
     if (!activeTerminalId) activeTerminalId = isOnline ? 'counter-2' : 'counter-1';
@@ -386,8 +463,8 @@ export const orderService = {
     const estimatedPrice = Number(orderPayload.priceSnapshot?.finalTotal || orderPayload.totalAmount || 0);
     const estimatedWeight = orderPayload.estimatedWeightKg || orderPayload.estimatedWeight || null;
 
-    const isWalkIn = Boolean(orderPayload.isWalkIn || orderPayload.terminalId || orderPayload.terminalCode);
-    const orderSource = isWalkIn ? 'OFFLINE_POS' : 'ONLINE_WEBSITE';
+    const isWalkIn = !isOnline && Boolean(orderPayload.isWalkIn || orderPayload.terminalId || orderPayload.terminalCode);
+    const orderSource = isOnline ? 'ONLINE_WEBSITE' : 'OFFLINE_POS';
 
     // Received Amount & Balance Due calculation
     const totalAmount = estimatedPrice;
@@ -743,10 +820,11 @@ export const orderService = {
                 const orderNum = data.orderNumber || data.id || docId;
                 if (orderNum) {
                   const normKey = String(orderNum).toUpperCase().trim();
+                  const incomingDoc = { id: docId, ...data };
                   if (!mapById.has(normKey)) {
-                    mapById.set(normKey, { id: docId, ...data });
+                    mapById.set(normKey, incomingDoc);
                   } else {
-                    mapById.set(normKey, { ...data, ...mapById.get(normKey) });
+                    mapById.set(normKey, mergeOrderDocs(mapById.get(normKey), incomingDoc));
                   }
                 }
               });
@@ -766,7 +844,8 @@ export const orderService = {
       ordersList.forEach(o => {
         const key = o.orderNumber || o.id || o.localId;
         if (key) {
-          orderMap.set(String(key).toUpperCase().trim(), o);
+          const normKey = String(key).toUpperCase().trim();
+          orderMap.set(normKey, mergeOrderDocs(orderMap.get(normKey), o));
         }
       });
 
@@ -778,15 +857,7 @@ export const orderService = {
             if (oNum) {
               const normKey = String(oNum).toUpperCase().trim();
               const existing = orderMap.get(normKey);
-              if (!existing) {
-                orderMap.set(normKey, o);
-              } else {
-                const localTime = new Date(o.updatedAt || o.createdAt || 0).getTime();
-                const remoteTime = new Date(existing.updatedAt || existing.createdAt || 0).getTime();
-                if (localTime >= remoteTime) {
-                  orderMap.set(normKey, { ...existing, ...o });
-                }
-              }
+              orderMap.set(normKey, mergeOrderDocs(existing, o));
             }
           }
         });
@@ -824,6 +895,8 @@ export const orderService = {
                       const normKey = String(oNum).toUpperCase().trim();
                       if (!orderMap.has(normKey)) {
                         orderMap.set(normKey, o);
+                      } else {
+                        orderMap.set(normKey, mergeOrderDocs(orderMap.get(normKey), o));
                       }
                     }
                   }
@@ -834,7 +907,19 @@ export const orderService = {
         }
       } catch (e) {}
 
-      const compiled = Array.from(orderMap.values());
+      // Ensure locally accepted IDs are never resurrected as PENDING_ACCEPTANCE
+      const acceptedSet = getAcceptedOrderIdSet();
+      const compiled = Array.from(orderMap.values()).map(o => {
+        const isAcc = getAllOrderDocIds(o).some(id => acceptedSet.has(String(id).toUpperCase().trim()));
+        if (isAcc && (o.needsAcceptance === true || o.acceptanceStatus === 'PENDING_ACCEPTANCE')) {
+          return {
+            ...o,
+            needsAcceptance: false,
+            acceptanceStatus: 'ACCEPTED',
+          };
+        }
+        return o;
+      });
       _ordersMemoryCache = compiled;
       _ordersMemoryCacheTime = Date.now();
       return compiled;
@@ -1088,10 +1173,13 @@ export const orderService = {
 
     if (isFirebaseConfigured && db) {
       try {
-        await Promise.all([
-          setDoc(doc(db, 'orders', order.id), updatedOrder, { merge: true }),
-          setDoc(doc(db, 'bookings', order.id), updatedOrder, { merge: true })
-        ]);
+        const docIds = getAllOrderDocIds(updatedOrder);
+        await Promise.allSettled(
+          docIds.flatMap(docId => [
+            setDoc(doc(db, 'orders', docId), updatedOrder, { merge: true }),
+            setDoc(doc(db, 'bookings', docId), updatedOrder, { merge: true })
+          ])
+        );
 
         // If price changed, update customer totalSpent in Firestore
         const phone = order.phone || order.customer?.phone ? String(order.phone || order.customer.phone).replace(/\D/g, '') : null;
@@ -1143,9 +1231,13 @@ export const orderService = {
     const order = orders.find(o => 
       String(o.id) === String(orderId) || 
       String(o.orderNumber) === String(orderId) || 
-      String(o.localId) === String(orderId)
+      String(o.localId) === String(orderId) ||
+      String(o.bookingId) === String(orderId)
     );
-    if (!order) throw new Error(`Order ${orderId} not found`);
+    if (!order) {
+      markOrderIdsAccepted(orderId);
+      throw new Error(`Order ${orderId} not found`);
+    }
 
     const acceptedAt = new Date().toISOString();
     const updatedOrder = {
@@ -1166,26 +1258,43 @@ export const orderService = {
       ]
     };
 
+    const allDocIds = getAllOrderDocIds(updatedOrder);
+
+    // Record accepted IDs immediately so this order can never re-trigger or reappear
+    markOrderIdsAccepted(...allDocIds, orderId);
+
     // Save to IndexedDB
     try {
       await posIndexedDB.saveItem('orders', updatedOrder);
       await localDbService.saveLocalOrder(updatedOrder);
     } catch (e) {}
 
-    // Save to Firestore
+    // Enqueue update for offline sync reliability
+    try {
+      await syncQueueService.enqueueTransaction(updatedOrder, 'UPDATE');
+    } catch (e) {}
+
+    // Save to ALL matching Firestore doc IDs in both 'orders' and 'bookings'
     if (isFirebaseConfigured && db) {
       try {
-        await Promise.all([
-          setDoc(doc(db, 'orders', order.id), updatedOrder, { merge: true }),
-          setDoc(doc(db, 'bookings', order.id), updatedOrder, { merge: true })
-        ]);
+        await Promise.allSettled(
+          allDocIds.flatMap(docId => [
+            setDoc(doc(db, 'orders', docId), updatedOrder, { merge: true }),
+            setDoc(doc(db, 'bookings', docId), updatedOrder, { merge: true })
+          ])
+        );
       } catch (e) {}
     }
 
-    // Save to localStorage
-    const idx = orders.findIndex(o => o.id === order.id);
-    if (idx >= 0) orders[idx] = updatedOrder;
-    localStorage.setItem(ORDERS_STORAGE_KEY, JSON.stringify(orders));
+    // Update & deduplicate matching records in localStorage cache
+    try {
+      const idSet = new Set(allDocIds.map(v => String(v).toUpperCase().trim()));
+      const updatedList = orders.map(o => {
+        const matches = getAllOrderDocIds(o).some(id => idSet.has(String(id).toUpperCase().trim()));
+        return matches ? updatedOrder : o;
+      });
+      localStorage.setItem(ORDERS_STORAGE_KEY, JSON.stringify(updatedList));
+    } catch (e) {}
 
     invalidateOrdersMemoryCache();
 
@@ -1198,6 +1307,7 @@ export const orderService = {
             type: 'ORDER_ACCEPTED',
             orderId: order.id,
             orderNumber: order.orderNumber,
+            localId: order.localId,
             order: updatedOrder,
             acceptedBy,
             timestamp: Date.now()
@@ -1207,7 +1317,7 @@ export const orderService = {
       } catch (e) {}
 
       window.dispatchEvent(new CustomEvent('techwash-order-accepted', {
-        detail: { orderId: order.id, orderNumber: order.orderNumber, order: updatedOrder, acceptedBy }
+        detail: { orderId: order.id, orderNumber: order.orderNumber, localId: order.localId, order: updatedOrder, acceptedBy }
       }));
       window.dispatchEvent(new CustomEvent('techwash-order-updated', {
         detail: { orderId: order.id, order: updatedOrder }
@@ -1218,15 +1328,22 @@ export const orderService = {
   },
 
   /**
+   * Check whether an order has already been accepted (remotely or locally)
+   */
+  isOrderAccepted(order) {
+    return isOrderAcceptedState(order);
+  },
+
+  /**
    * Retrieve all pending unaccepted online customer orders (for ringing alarm & modal banner)
    * Can be filtered by terminal (e.g. 'counter-2')
    */
   async getPendingAcceptanceOrders(terminalFilter = null) {
     const orders = await this.getOrders({ forceRefresh: false });
     return orders.filter(o => {
+      if (isOrderAcceptedState(o)) return false;
       const needs = o.needsAcceptance === true || o.acceptanceStatus === 'PENDING_ACCEPTANCE';
       if (!needs) return false;
-      if (o.acceptanceStatus === 'ACCEPTED' || o.needsAcceptance === false) return false;
 
       if (terminalFilter) {
         const bKey = getOrderBranchKey(o);
@@ -1291,10 +1408,13 @@ export const orderService = {
 
     if (isFirebaseConfigured && db) {
       try {
-        await Promise.all([
-          setDoc(doc(db, 'orders', order.id), updatedOrder, { merge: true }),
-          setDoc(doc(db, 'bookings', order.id), updatedOrder, { merge: true })
-        ]);
+        const docIds = getAllOrderDocIds(updatedOrder);
+        await Promise.allSettled(
+          docIds.flatMap(docId => [
+            setDoc(doc(db, 'orders', docId), updatedOrder, { merge: true }),
+            setDoc(doc(db, 'bookings', docId), updatedOrder, { merge: true })
+          ])
+        );
       } catch (e) {
         console.warn("Firestore updateOrderSchedule error:", e);
       }
@@ -1603,10 +1723,13 @@ export const orderService = {
 
     if (isFirebaseConfigured && db) {
       try {
-        await Promise.all([
-          setDoc(doc(db, 'orders', order.id), updatedOrder, { merge: true }),
-          setDoc(doc(db, 'bookings', order.id), updatedOrder, { merge: true })
-        ]);
+        const docIds = getAllOrderDocIds(updatedOrder);
+        await Promise.allSettled(
+          docIds.flatMap(docId => [
+            setDoc(doc(db, 'orders', docId), updatedOrder, { merge: true }),
+            setDoc(doc(db, 'bookings', docId), updatedOrder, { merge: true })
+          ])
+        );
       } catch (e) {
         console.warn("Firestore updateOrderPayment error:", e);
       }
@@ -1986,10 +2109,13 @@ export const orderService = {
 
     if (isFirebaseConfigured && db) {
       try {
-        await Promise.all([
-          setDoc(doc(db, 'orders', order.id), updatedOrder, { merge: true }),
-          setDoc(doc(db, 'bookings', order.id), updatedOrder, { merge: true })
-        ]);
+        const docIds = getAllOrderDocIds(updatedOrder);
+        await Promise.allSettled(
+          docIds.flatMap(docId => [
+            setDoc(doc(db, 'orders', docId), updatedOrder, { merge: true }),
+            setDoc(doc(db, 'bookings', docId), updatedOrder, { merge: true })
+          ])
+        );
       } catch (e) {
         console.warn('Firestore unassign worker error:', e);
       }
