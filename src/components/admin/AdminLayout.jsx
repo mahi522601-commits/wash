@@ -32,16 +32,28 @@ export const AdminLayout = () => {
   });
   const [searchPaletteOpen, setSearchPaletteOpen] = useState(false);
 
-  // Pre-unlock audio on mount
-  useEffect(() => {
-    unlockAudioNotification();
-  }, []);
+  const isAuthorizedAdmin = Boolean(
+    !loading && currentUser && authService.isAuthorizedAdminRole(currentUser.role)
+  );
 
-  // Listen for real-time new customer orders & trigger persistent ringing alarm for unaccepted bookings
+  // Pre-unlock audio only when authenticated as Admin
   useEffect(() => {
+    if (!isAuthorizedAdmin) return;
+    unlockAudioNotification();
+  }, [isAuthorizedAdmin]);
+
+  // Listen for real-time new customer orders & trigger persistent ringing alarm (Admin ONLY)
+  useEffect(() => {
+    if (!isAuthorizedAdmin) {
+      stopOrderRingingAlarm('ALL');
+      return;
+    }
+
+    let isActive = true;
+
     // 1. Check existing unaccepted online orders on load
     orderService.getPendingAcceptanceOrders().then(pending => {
-      if (pending && pending.length > 0) {
+      if (isActive && pending && pending.length > 0) {
         pending.forEach(ord => startOrderRingingAlarm(ord));
       }
     }).catch(() => {});
@@ -72,9 +84,11 @@ export const AdminLayout = () => {
 
     const unsubscribe = orderService.subscribeToNewOrders(handleNewOrder);
     return () => {
+      isActive = false;
+      stopOrderRingingAlarm('ALL');
       if (typeof unsubscribe === 'function') unsubscribe();
     };
-  }, [info]);
+  }, [isAuthorizedAdmin, info]);
 
   // Global Ctrl + K / Cmd + K keyboard shortcut
   useEffect(() => {

@@ -3,17 +3,11 @@ import { Outlet, Navigate } from 'react-router-dom';
 import { useWorkerAuth } from '../../context/WorkerAuthContext';
 import { useToast } from '../../context/ToastContext';
 import { orderService } from '../../services/orderService';
-import { playOrderPlacedSound, unlockAudioNotification } from '../../utils/audioNotification';
 import { AdvancedLogoLoader } from '../common/AdvancedLogoLoader';
 
 export const WorkerLayout = () => {
   const { currentWorker, isAuthenticated, loading } = useWorkerAuth();
   const { info } = useToast();
-
-  // Unlock audio on initial mount for sound alerts
-  useEffect(() => {
-    unlockAudioNotification();
-  }, []);
 
   // Listen for real-time task assignments dispatched by admin
   useEffect(() => {
@@ -25,19 +19,13 @@ export const WorkerLayout = () => {
       const service = order?.service || order?.serviceName || 'Laundry Pickup';
       const address = order?.address || order?.customer?.address || 'Doorstep Pickup';
 
-      // 1. Play enhanced order received chime sound (/1.mp4) with gain booster & system notification
-      playOrderPlacedSound(true, {
-        title: `🛵 New Task #${orderNum} Dispatched!`,
-        message: `${customer} scheduled ${service}. Location: ${address}.`
-      });
-
-      // 2. Display luxury toast notification
+      // 1. Display luxury toast notification (order sound is strictly Admin only)
       info(
         '🚀 New Task Dispatched to You!',
         `${customer} scheduled ${service} (${orderNum}). Location: ${address}.`
       );
 
-      // 3. Notify active worker dashboard to refresh list
+      // 2. Notify active worker dashboard to refresh list
       if (typeof window !== 'undefined') {
         window.dispatchEvent(new CustomEvent('techwash-worker-refresh-tasks', { detail: order }));
       }

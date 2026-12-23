@@ -31,7 +31,6 @@ import { PosBalanceDueModal } from '../../components/billing/PosBalanceDueModal'
 import { PosExpensesModal } from '../../components/billing/PosExpensesModal';
 import { PosPickupRequestsModal } from '../../components/billing/PosPickupRequestsModal';
 import { PosNotificationCenter } from '../../components/billing/PosNotificationCenter';
-import { IncomingOrderAlertModal } from '../../components/common/IncomingOrderAlertModal';
 import { 
   pricingService, 
   INITIAL_PRICING_CONFIG,
@@ -3436,14 +3435,6 @@ export const BillingMachinePage = () => {
           setIsReceiptModalOpen(true);
         }}
       />
-
-      {/* ── URGENT INCOMING ONLINE ORDER RINGING ALARM (POS-2 ONLY) ── */}
-      {activeTerminalId === 'counter-2' && (
-        <IncomingOrderAlertModal
-          terminalId="counter-2"
-          acceptedByRole={`POS-2 (${terminal?.name || 'Tolichowki'})`}
-        />
-      )}
     </>
   );
 };

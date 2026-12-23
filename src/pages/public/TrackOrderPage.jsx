@@ -324,6 +324,7 @@ export const TrackOrderPage = () => {
                     receiptData={receiptData}
                     config={receiptConfig}
                     includeInternalNotes={false}
+                    paperSize="A4"
                     className="w-full"
                   />
                 </div>
@@ -610,6 +611,7 @@ export const TrackOrderPage = () => {
         <ReceiptModal
           isOpen={isReceiptOpen}
           order={order}
+          defaultPreviewMode="A4"
           onClose={() => setIsReceiptOpen(false)}
         />
       )}

@@ -27,15 +27,22 @@ export const ReceiptModal = ({
   isOpen,
   onClose,
   order,
+  defaultPreviewMode = 'THERMAL_80',
 }) => {
   const [config, setConfig] = useState(null);
   const [receiptData, setReceiptData] = useState(null);
   const [includeInternalNotes, setIncludeInternalNotes] = useState(false);
-  const [previewMode, setPreviewMode] = useState('A4'); // 'A4' | 'MOBILE'
+  const [previewMode, setPreviewMode] = useState(defaultPreviewMode); // 'THERMAL_80' | 'A4' | 'MOBILE'
   const [whatsappPhone, setWhatsappPhone] = useState('');
   const [isCopied, setIsCopied] = useState(false);
   const [isSendingWhatsApp, setIsSendingWhatsApp] = useState(false);
   const [whatsAppDeliveryStatus, setWhatsAppDeliveryStatus] = useState(null);
+
+  useEffect(() => {
+    if (isOpen) {
+      setPreviewMode(defaultPreviewMode);
+    }
+  }, [isOpen, defaultPreviewMode]);
 
   useEffect(() => {
     if (isOpen) {
@@ -47,6 +54,33 @@ export const ReceiptModal = ({
       document.body.classList.remove('has-open-receipt-modal');
     };
   }, [isOpen]);
+
+  // Dynamically set @page size for 80mm thermal roll printing without breaking A4 reports
+  useEffect(() => {
+    const styleId = 'techwash-dynamic-page-size';
+    let styleEl = document.getElementById(styleId);
+
+    const isThermalActive = isOpen && previewMode === 'THERMAL_80';
+
+    if (isThermalActive) {
+      document.body.classList.add('thermal-80-print');
+      if (!styleEl) {
+        styleEl = document.createElement('style');
+        styleEl.id = styleId;
+        document.head.appendChild(styleEl);
+      }
+      styleEl.textContent = '@page { size: 80mm auto; margin: 0mm !important; }';
+    } else {
+      document.body.classList.remove('thermal-80-print');
+      if (styleEl) styleEl.remove();
+    }
+
+    return () => {
+      document.body.classList.remove('thermal-80-print');
+      const existing = document.getElementById(styleId);
+      if (existing) existing.remove();
+    };
+  }, [isOpen, previewMode]);
 
   useEffect(() => {
     if (order && isOpen) {
@@ -63,7 +97,13 @@ export const ReceiptModal = ({
   if (!isOpen || !order || !receiptData || !config) return null;
 
   const handlePrint = () => {
-    setPreviewMode('A4');
+    if (previewMode === 'MOBILE') {
+      setPreviewMode(defaultPreviewMode);
+      setTimeout(() => {
+        window.print();
+      }, 100);
+      return;
+    }
     setTimeout(() => {
       window.print();
     }, 50);
@@ -142,6 +182,17 @@ export const ReceiptModal = ({
             
             {/* View Mode Toggle */}
             <div className="flex items-center bg-slate-100 p-1 rounded-xl border border-slate-200 text-xs">
+              <button
+                type="button"
+                onClick={() => setPreviewMode('THERMAL_80')}
+                className={`px-3 py-1 rounded-lg font-bold transition-all cursor-pointer ${
+                  previewMode === 'THERMAL_80'
+                    ? 'bg-white text-navy-800 shadow-sm'
+                    : 'text-slate-500 hover:text-slate-800'
+                }`}
+              >
+                80mm Bill
+              </button>
               <button
                 type="button"
                 onClick={() => setPreviewMode('A4')}
@@ -231,7 +282,7 @@ export const ReceiptModal = ({
               onClick={handlePrint}
               className="shadow-lg shadow-brand-500/20 cursor-pointer"
             >
-              Print / Save PDF
+              {previewMode === 'THERMAL_80' ? 'Print 80mm Bill' : 'Print / Save PDF'}
             </Button>
 
             {/* Close Modal Button */}
@@ -249,11 +300,20 @@ export const ReceiptModal = ({
 
         {/* Scrollable Receipt Canvas Preview Area */}
         <div className="flex-1 p-4 sm:p-8 overflow-y-auto bg-slate-200/70 flex justify-center items-start print:p-0 print:bg-white print:overflow-visible print:w-full print:static">
-          <div className={previewMode === 'MOBILE' ? 'w-full max-w-sm print:max-w-none print:w-full' : 'w-full max-w-[210mm] print:max-w-none print:w-full'}>
+          <div
+            className={
+              previewMode === 'THERMAL_80'
+                ? 'w-full flex justify-center print:block print:w-[80mm]'
+                : previewMode === 'MOBILE'
+                ? 'w-full max-w-sm print:max-w-none print:w-full'
+                : 'w-full max-w-[210mm] print:max-w-none print:w-full'
+            }
+          >
             <PrintReceipt
               receiptData={receiptData}
               config={config}
               includeInternalNotes={includeInternalNotes}
+              paperSize={previewMode === 'THERMAL_80' ? '80mm' : 'A4'}
               className="shadow-xl print:shadow-none"
             />
           </div>

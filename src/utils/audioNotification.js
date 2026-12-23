@@ -19,19 +19,20 @@ let ringingInterval = null;
 const pendingRingingOrders = new Map();
 
 /**
- * Check if the current context is an internal staff/management workspace (Admin, Billing, POS, Worker).
- * Public customer-facing pages (e.g. booking, home, services) must never play order alert audio.
+ * Check if the current context is an authenticated Admin workspace (/admin/* excluding /admin/login).
+ * Sound notifications are strictly reserved for Admin only — customers, public pages,
+ * login pages, POS counters, and workers must never play order alert audio.
  */
-export const isInternalWorkspace = () => {
+export const isAdminWorkspace = () => {
   if (typeof window === 'undefined') return false;
   const path = (window.location.pathname || '').toLowerCase();
-  return (
-    path.startsWith('/admin') ||
-    path.startsWith('/billing') ||
-    path.startsWith('/pos') ||
-    path.startsWith('/worker')
-  );
+  return path.startsWith('/admin') && !path.startsWith('/admin/login');
 };
+
+/**
+ * Alias kept for compatibility — strictly allows Admin workspace only.
+ */
+export const isInternalWorkspace = () => isAdminWorkspace();
 
 /**
  * Get or initialize Web Audio Context
@@ -127,8 +128,8 @@ export const setNotificationVolume = (volume) => {
  */
 export const unlockAudioNotification = () => {
   if (isAudioUnlocked || typeof window === 'undefined') return;
-  // Audio chime is strictly reserved for Admin, POS Billing machines, and Worker dispatch
-  if (!isInternalWorkspace()) return;
+  // Audio chime is strictly reserved for Admin only
+  if (!isAdminWorkspace()) return;
 
   const unlock = async () => {
     try {
@@ -218,9 +219,9 @@ export const showSystemNotification = (title, options = {}) => {
 export const playOrderPlacedSound = async (force = false, { title = null, message = null } = {}) => {
   if (typeof window === 'undefined') return false;
 
-  // STRICT RULE: Sound notification is exclusively for Admin, POS, and internal staff.
-  // Customers/users booking services or browsing the public site must NEVER hear alert sounds.
-  if (!isInternalWorkspace()) {
+  // STRICT RULE: Sound notification is exclusively for Admin only.
+  // Customers/users, POS counters, workers, and public/login pages must NEVER hear alert sounds.
+  if (!isAdminWorkspace()) {
     return false;
   }
 
@@ -304,6 +305,7 @@ export const playOrderPlacedSound = async (force = false, { title = null, messag
  * Play urgent repeated alert for priority worker tasks (plays 2x sequence)
  */
 export const playUrgentOrderAlarm = async (repeats = 2) => {
+  if (!isAdminWorkspace()) return;
   for (let i = 0; i < repeats; i++) {
     await playOrderPlacedSound(true);
     await new Promise((r) => setTimeout(r, 600));
@@ -314,6 +316,7 @@ export const playUrgentOrderAlarm = async (repeats = 2) => {
  * Test play notification sound
  */
 export const testOrderPlacedSound = () => {
+  if (!isAdminWorkspace()) return false;
   return playOrderPlacedSound(true, {
     title: '🔊 Tech Wash Sound Test',
     message: 'Chime sound is active and operating at maximum fidelity.'
@@ -322,12 +325,12 @@ export const testOrderPlacedSound = () => {
 
 /**
  * Start the continuous ringing alarm for an incoming customer online order.
- * Plays /1.mp4 repeatedly every 3.2 seconds until an operator or admin accepts the order.
- * Strictly constrained to Admin & POS internal workspaces.
+ * Plays /1.mp4 repeatedly every 3.2 seconds until an admin accepts the order.
+ * Strictly constrained to authenticated Admin workspace only.
  */
 export const startOrderRingingAlarm = (order) => {
   if (typeof window === 'undefined') return false;
-  if (!isInternalWorkspace()) return false;
+  if (!isAdminWorkspace()) return false;
   if (!order) return false;
 
   const orderId = String(order.id || order.orderNumber || order.localId || 'ORDER');
@@ -351,7 +354,7 @@ export const startOrderRingingAlarm = (order) => {
   // Ensure repeating interval is ticking
   if (!ringingInterval) {
     ringingInterval = setInterval(() => {
-      if (pendingRingingOrders.size === 0) {
+      if (pendingRingingOrders.size === 0 || !isAdminWorkspace()) {
         stopOrderRingingAlarm('ALL');
         return;
       }

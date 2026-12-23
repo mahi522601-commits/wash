@@ -29,7 +29,7 @@ export const DEFAULT_RECEIPT_CONFIG = {
   showInternalNotes: false,
   showGarmentNotes: true,
   showTerms: true,
-  paperSize: 'A4', // 'A4' | 'A5'
+  paperSize: '80mm', // '80mm' | 'A4' | 'A5'
 };
 
 export const receiptService = {

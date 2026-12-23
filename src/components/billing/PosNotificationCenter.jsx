@@ -19,13 +19,11 @@ import {
   Zap
 } from 'lucide-react';
 import { 
-  playOrderPlacedSound, 
   testOrderPlacedSound, 
   isAudioNotificationEnabled, 
   setAudioNotificationEnabled,
   requestSystemNotificationPermission,
   showSystemNotification,
-  startOrderRingingAlarm,
   stopOrderRingingAlarm
 } from '../../utils/audioNotification';
 import { generateInvoicePDFBlob } from '../../services/pdfInvoiceGenerator';
@@ -105,18 +103,10 @@ export const PosNotificationCenter = ({
 
     setNotifications(prev => [newEntry, ...prev].slice(0, 50));
 
-    // Visual chime trigger
+    // Visual chime trigger (order alert sound is strictly Admin only)
     setIsChiming(true);
     setTimeout(() => setIsChiming(false), 2500);
-
-    // Play Audio Chime for POS (respecting terminal mute setting)
-    if (!isAudioMuted && isAudioNotificationEnabled()) {
-      playOrderPlacedSound(true, {
-        title: newEntry.title,
-        message: newEntry.message,
-      });
-    }
-  }, [activeTerminalId, isAudioMuted]);
+  }, [activeTerminalId]);
 
   // Listen to Global POS Events with Strict Terminal Isolation
   useEffect(() => {
@@ -135,10 +125,6 @@ export const PosNotificationCenter = ({
       const total = Number(ord.totalAmount || ord.finalPrice || 0);
       const isPaid = ord.paymentStatus === 'PAID';
       const isOnlinePending = (ord.isOnlineBooking || ord.needsAcceptance) && ord.acceptanceStatus !== 'ACCEPTED';
-
-      if (activeTerminalId === 'counter-2' && isOnlinePending) {
-        startOrderRingingAlarm(ord);
-      }
 
       addNotification({
         type: 'BILL',
@@ -194,15 +180,6 @@ export const PosNotificationCenter = ({
         });
       }
     };
-
-    // If on POS 2, check for any unaccepted online orders that need ringing alarm
-    if (activeTerminalId === 'counter-2') {
-      orderService.getPendingAcceptanceOrders('counter-2').then(pending => {
-        if (pending && pending.length > 0) {
-          pending.forEach(ord => startOrderRingingAlarm(ord));
-        }
-      }).catch(() => {});
-    }
 
     // Multi-source real-time new orders listener (Local, BroadcastChannel, Firestore)
     const unsubOrders = orderService.subscribeToNewOrders((ord) => {

@@ -1,6 +1,7 @@
 import React from 'react';
 import { formatCurrency, computeServiceBreakdown } from '../../utils/formatters';
 import { generateQrImageUrl, generateUpiQrData } from '../../utils/qrCode';
+import { ThermalReceipt80 } from './ThermalReceipt80';
 import { 
   Sparkles, 
   MapPin, 
@@ -19,9 +20,37 @@ export const PrintReceipt = ({
   receiptData,
   config = {},
   includeInternalNotes = false,
+  paperSize,
   className = '',
 }) => {
+  const effectivePaperSize = paperSize || config?.paperSize || '80mm';
+  const items = receiptData?.items || [];
+  const serviceName = receiptData?.serviceName;
+
+  const serviceBreakdown = React.useMemo(() => {
+    if (!receiptData) return [];
+    return computeServiceBreakdown(receiptData || { items, serviceName });
+  }, [receiptData, items, serviceName]);
+
+  const totalGarmentsPieces = React.useMemo(() => {
+    if (serviceBreakdown && serviceBreakdown.length > 0) {
+      return serviceBreakdown.reduce((sum, s) => sum + s.count, 0);
+    }
+    return items.reduce((sum, it) => sum + (Number(it.quantity) || 1), 0);
+  }, [serviceBreakdown, items]);
+
   if (!receiptData) return null;
+
+  if (effectivePaperSize === '80mm') {
+    return (
+      <ThermalReceipt80
+        receiptData={receiptData}
+        config={config}
+        includeInternalNotes={includeInternalNotes}
+        className={className}
+      />
+    );
+  }
 
   const {
     invoiceNumber,
@@ -30,9 +59,7 @@ export const PrintReceipt = ({
     receiptGeneratedDate,
     customer = {},
     pickupLocation,
-    serviceName,
     schedule = {},
-    items = [],
     priceSnapshot,
     paymentStatus,
     paymentMethod = 'CASH',
@@ -60,17 +87,6 @@ export const PrintReceipt = ({
     0,
     MILESTONES.findIndex((m) => m.key === customerStage)
   );
-
-  const serviceBreakdown = React.useMemo(() => {
-    return computeServiceBreakdown(receiptData || { items, serviceName });
-  }, [receiptData, items, serviceName]);
-
-  const totalGarmentsPieces = React.useMemo(() => {
-    if (serviceBreakdown && serviceBreakdown.length > 0) {
-      return serviceBreakdown.reduce((sum, s) => sum + s.count, 0);
-    }
-    return items.reduce((sum, it) => sum + (Number(it.quantity) || 1), 0);
-  }, [serviceBreakdown, items]);
 
   return (
     <div
