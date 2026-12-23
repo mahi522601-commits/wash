@@ -4,6 +4,7 @@ import { receiptService } from '../../services/receiptService';
 import { whatsappNotificationService } from '../../services/whatsappNotificationService';
 import { generateInvoicePDFBlob } from '../../services/pdfInvoiceGenerator';
 import { PrintReceipt } from './PrintReceipt';
+import { buildThermalReceiptPrintHtml } from './thermalPrintHtml';
 import { Button } from '../ui/Button';
 import { Badge } from '../ui/Badge';
 import { Input } from '../ui/Input';
@@ -83,114 +84,46 @@ export const ReceiptModal = ({
     styleEl.textContent = `@page { size: 80mm ${heightMm}mm; margin: 0mm; }`;
   };
 
-  // Dedicated zero-A4 isolated iframe printer for 80mm thermal roll (DCode DC3R1 / 72mm print width)
+  // Dedicated 100% standalone thermal print iframe (ZERO app stylesheet copy — never blank, never A4!)
   const printThermalInIsolatedIframe = () => {
-    const receiptEl = document.getElementById('techwash-printable-receipt');
-    if (!receiptEl) {
-      window.print();
-      return;
-    }
-
     const oldFrame = document.getElementById('techwash-thermal-print-frame');
     if (oldFrame) oldFrame.remove();
 
     const iframe = document.createElement('iframe');
     iframe.id = 'techwash-thermal-print-frame';
     iframe.style.position = 'fixed';
-    iframe.style.right = '0';
-    iframe.style.bottom = '0';
+    iframe.style.left = '-9999px';
+    iframe.style.top = '0';
     iframe.style.width = '80mm';
     iframe.style.height = '1px';
     iframe.style.border = '0';
-    iframe.style.opacity = '0';
     iframe.style.pointerEvents = 'none';
     document.body.appendChild(iframe);
 
-    const doc = iframe.contentDocument || iframe.contentWindow?.document;
-    if (!doc) {
+    const win = iframe.contentWindow;
+    const doc = iframe.contentDocument || win?.document;
+    if (!doc || !win) {
       iframe.remove();
       window.print();
       return;
     }
 
-    // Collect active stylesheets (Tailwind compiled styles) so preview & print match 1:1
-    const styleTags = Array.from(document.querySelectorAll('link[rel="stylesheet"], style'))
-      .filter((el) => el.id !== 'techwash-dynamic-page-size')
-      .map((el) => {
-        if (el.tagName === 'LINK') {
-          return `<link rel="stylesheet" href="${el.href}" />`;
-        }
-        // Strip any global A4 @page rule before injecting into the thermal print iframe
-        const cleaned = (el.textContent || '').replace(/@page\s*\{[^}]*\}/gi, '');
-        return `<style>${cleaned}</style>`;
-      })
-      .join('\n');
+    const previewEl = document.getElementById('techwash-printable-receipt');
+    const estHeightMm = getThermalHeightMm(previewEl);
 
-    const receiptCloneHtml = receiptEl.outerHTML;
-    const estHeightMm = getThermalHeightMm(receiptEl);
+    const html = buildThermalReceiptPrintHtml(receiptData, config, {
+      includeInternalNotes,
+      pageHeightMm: estHeightMm,
+    });
 
     doc.open();
-    doc.write(`<!doctype html>
-<html>
-<head>
-  <meta charset="utf-8" />
-  <title>Bill ${receiptData?.invoiceNumber || ''}</title>
-  ${styleTags}
-  <style id="thermal-exact-page">
-    @page {
-      size: 80mm ${estHeightMm}mm;
-      margin: 0mm;
-    }
-    html, body {
-      width: 80mm !important;
-      max-width: 80mm !important;
-      min-width: 0 !important;
-      height: auto !important;
-      min-height: 0 !important;
-      margin: 0 !important;
-      padding: 0 !important;
-      background: #ffffff !important;
-      color: #000000 !important;
-      overflow: visible !important;
-      -webkit-print-color-adjust: exact !important;
-      print-color-adjust: exact !important;
-    }
-    #techwash-printable-receipt,
-    .thermal-receipt-80 {
-      width: 72mm !important;
-      max-width: 72mm !important;
-      min-width: 72mm !important;
-      margin: 0 auto !important;
-      padding: 1mm 0.5mm 2mm 0.5mm !important;
-      border: none !important;
-      box-shadow: none !important;
-      border-radius: 0 !important;
-      background: #ffffff !important;
-      color: #000000 !important;
-      page-break-inside: auto !important;
-      break-inside: auto !important;
-    }
-    #techwash-printable-receipt * {
-      color: #000000 !important;
-      border-color: #000000 !important;
-      background-color: transparent !important;
-    }
-    #techwash-printable-receipt img {
-      background-color: #ffffff !important;
-      filter: grayscale(100%) contrast(180%) !important;
-    }
-  </style>
-</head>
-<body class="has-open-receipt-modal thermal-80-print">
-  ${receiptCloneHtml}
-</body>
-</html>`);
+    doc.write(html);
     doc.close();
 
     const triggerIframePrint = () => {
       try {
-        const innerReceipt = doc.getElementById('techwash-printable-receipt');
-        const exactHeightMm = getThermalHeightMm(innerReceipt || doc.body);
+        const innerRoot = doc.getElementById('thermal-receipt-root');
+        const exactHeightMm = getThermalHeightMm(innerRoot || doc.body);
         const pageStyle = doc.getElementById('thermal-exact-page');
         if (pageStyle) {
           pageStyle.textContent = pageStyle.textContent.replace(
@@ -198,22 +131,24 @@ export const ReceiptModal = ({
             `size: 80mm ${exactHeightMm}mm;`
           );
         }
-        iframe.contentWindow?.focus();
-        iframe.contentWindow?.print();
+        // Keep iframe alive until afterprint finishes (Edge/Chrome need DOM alive during preview!)
+        win.addEventListener('afterprint', () => {
+          setTimeout(() => {
+            if (iframe.parentNode) iframe.remove();
+          }, 500);
+        }, { once: true });
+
+        win.focus();
+        win.print();
       } catch (err) {
+        if (iframe.parentNode) iframe.remove();
         window.print();
-      } finally {
-        setTimeout(() => {
-          const stale = document.getElementById('techwash-thermal-print-frame');
-          if (stale) stale.remove();
-        }, 1500);
       }
     };
 
-    // Wait briefly for logo & QR images to finish loading inside the iframe
     const imgs = Array.from(doc.images || []);
     if (imgs.length === 0) {
-      setTimeout(triggerIframePrint, 120);
+      setTimeout(triggerIframePrint, 80);
       return;
     }
 
@@ -221,7 +156,7 @@ export const ReceiptModal = ({
     const finishOnce = () => {
       if (settled) return;
       settled = true;
-      setTimeout(triggerIframePrint, 80);
+      setTimeout(triggerIframePrint, 60);
     };
 
     let remaining = imgs.length;
@@ -240,7 +175,6 @@ export const ReceiptModal = ({
         });
       }
     });
-    // Safety fallback timeout so printing never hangs if an image fails/slows
     setTimeout(finishOnce, 1200);
   };
 
